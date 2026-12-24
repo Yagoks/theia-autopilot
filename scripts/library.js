@@ -1,0 +1,286 @@
+// NPC Autopilot — the world's library: presets made of roles, and attitudes.
+
+import { MODULE_ID, attackLabel, attacksOf, baseActor, findAttack, getConfig, getTargeting, isMelee, isRanged, multiattackOf, saveConfig } from "./data.js";
+import { readMultiattack } from "./multiattack.js";
+
+export const ROLES = {
+  melee1: "Melee 1", melee2: "Melee 2", melee3: "Melee 3",
+  ranged1: "Ranged 1", ranged2: "Ranged 2"
+};
+
+/** Steps that are not attacks. */
+export const MOVES = { move: "Move", retreat: "Step back" };
+export const stepLabel = x => MOVES[x.type] ?? ROLES[x.role];
+
+/** What an attitude can choose from. */
+export const ORDERS = {
+  nearest: "The nearest enemy it can reach",
+  list: "The first name on the target list it can reach, then anybody else",
+  first: "Only the first name on the target list, past everybody else",
+  weakest: "The enemy with the fewest hit points it can reach",
+  avenger: "Whoever hit it last, or the nearest enemy when nobody has"
+};
+
+/** Hit points a creature with nothing left to prove runs away at, unless the attitude says otherwise. */
+export const RETREAT_HP = 10;
+
+const BUILT_IN = {
+  simple: { name: "Simple", order: "nearest", finish: false },
+  focused: { name: "Focused", order: "list", finish: false },
+  hunter: { name: "Hunter", order: "first", finish: true },
+  opportunist: { name: "Opportunist", order: "weakest", avoid: true },
+  coward: { name: "Coward", order: "nearest", retreat: RETREAT_HP },
+  vengeful: { name: "Vengeful", order: "avenger" }
+};
+const PLAIN = { finish: false, avoid: false, retreat: 0 };
+
+const text = v => (typeof v === "string" ? v.slice(0, 80) : "");
+const clone = foundry.utils.deepClone;
+const read = key => clone(game.settings.get(MODULE_ID, key));
+
+export function registerLibrary(onChange) {
+  for (const key of ["presets", "attitudes"]) {
+    game.settings.register(MODULE_ID, key, { scope: "world", config: false, type: Object, default: {}, onChange });
+  }
+}
+
+/* -------------------------------------------- */
+/*  Attitudes                                   */
+/* -------------------------------------------- */
+
+/** @returns {Record<string, {name: string, order: string, finish: boolean, builtIn: boolean, edited: boolean}>} */
+export function attitudes() {
+  const saved = read("attitudes"), out = {};
+  for (const [id, a] of Object.entries(BUILT_IN)) out[id] = { ...PLAIN, ...a, ...saved[id], builtIn: true, edited: id in saved };
+  for (const [id, a] of Object.entries(saved)) out[id] ??= { ...PLAIN, ...a, builtIn: false, edited: true };
+  for (const a of Object.values(out)) if (!ORDERS[a.order]) a.order = "nearest";
+  return out;
+}
+
+export const attitudeOf = id => attitudes()[id] ?? attitudes().simple;
+
+export const attitudeHint = a => [
+  `${ORDERS[a.order]}.`,
+  a.finish && "Also attacks listed characters at 0 HP.",
+  a.avoid && "Never provokes opportunity attacks.",
+  a.retreat > 0 && `Disengages and runs away at ${a.retreat} HP or less.`
+].filter(Boolean).join(" ");
+
+const cleanAttitude = a => ({
+  name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid,
+  retreat: Math.max(0, Math.floor(Number(a.retreat)) || 0)
+});
+
+export async function saveAttitude(id, attitude) {
+  const all = read("attitudes");
+  all[id] = cleanAttitude(attitude);
+  await game.settings.set(MODULE_ID, "attitudes", all);
+}
+
+/** Removes a custom attitude, or puts a built-in one back as it was. */
+export async function resetAttitude(id) {
+  const all = read("attitudes");
+  delete all[id];
+  await game.settings.set(MODULE_ID, "attitudes", all);
+}
+
+/* -------------------------------------------- */
+/*  Presets                                     */
+/* -------------------------------------------- */
+
+/** @returns {{id: string, name: string, strategies: {name: string, steps: object[]}[]}[]} */
+export const presets = () => Object.entries(read("presets")).map(([id, p]) => ({ id, ...p })).sort((a, b) => a.name.localeCompare(b.name));
+
+export const presetOf = id => (id ? presets().find(p => p.id === id) ?? null : null);
+
+export async function savePreset({ id = foundry.utils.randomID(), name, strategies }) {
+  const all = read("presets");
+  all[id] = { name: name?.trim() || "Unnamed preset", strategies };
+  await game.settings.set(MODULE_ID, "presets", all);
+  return id;
+}
+
+export const usersOf = id => game.actors.filter(a => a.type === "npc" && a.getFlag(MODULE_ID, "config")?.preset === id);
+
+/** Creatures using it keep the same turn, as strategies of their own. */
+export async function deletePreset(id) {
+  for (const actor of usersOf(id)) await customize(actor);
+  const all = read("presets");
+  delete all[id];
+  await game.settings.set(MODULE_ID, "presets", all);
+}
+
+export const rolesIn = strategies =>
+  Object.keys(ROLES).filter(r => strategies.some(s => s.steps.some(x => x.role === r)));
+
+export const EXAMPLES = [
+  { name: "Brute", strategies: [{ name: "", steps: [{ type: "move" }, { type: "attack", role: "melee1" }, { type: "attack", role: "melee1" }] }] },
+  { name: "Shoot and advance", strategies: [
+    { name: "Melee", steps: [{ type: "move" }, { type: "attack", role: "melee1" }, { type: "attack", role: "melee1" }] },
+    { name: "Shoot and advance", steps: [{ type: "attack", role: "ranged1" }, { type: "move" }, { type: "attack", role: "melee1" }] },
+    { name: "Shoot", steps: [{ type: "move" }, { type: "attack", role: "ranged1" }, { type: "attack", role: "ranged1" }] }
+  ] },
+  { name: "Archer", strategies: [{ name: "", steps: [{ type: "move" }, { type: "attack", role: "ranged1" }, { type: "attack", role: "ranged1" }, { type: "retreat" }] }] }
+];
+
+/* -------------------------------------------- */
+/*  Roles on a sheet                            */
+/* -------------------------------------------- */
+
+const reference = ({ item, activity }) => ({ item: item.id, activity: activity.id });
+
+/** One attack per item, in sheet order. An attack that can be thrown counts as ranged when nothing else is. */
+function byKind(actor) {
+  const seen = new Set();
+  const attacks = attacksOf(actor).filter(a => !seen.has(a.item.id) && seen.add(a.item.id));
+  const melee = attacks.filter(a => isMelee(a.activity));
+  let ranged = attacks.filter(a => isRanged(a.activity));
+  if (!ranged.length) ranged = melee.filter(a => Number(a.item.system.range?.value) > canvas.grid.distance * 2);
+  return { melee, ranged };
+}
+
+/** Links every role to an attack; "Melee 2" repeats the last melee attack when there is only one. */
+export function suggestRoles(actor, strategies) {
+  const kinds = byKind(baseActor(actor)), roles = {};
+  for (const role of rolesIn(strategies)) {
+    const [, kind, n] = role.match(/^([a-z]+)(\d)$/);
+    const attack = kinds[kind][n - 1] ?? kinds[kind].at(-1);
+    if (attack) roles[role] = reference(attack);
+  }
+  return roles;
+}
+
+export function describeRoles(actor, roles, wanted) {
+  return wanted.map(r => {
+    const attack = roles[r] && findAttack(baseActor(actor), roles[r]);
+    return `${ROLES[r]}: ${attack ? attackLabel(attack) : "—"}`;
+  }).join(", ");
+}
+
+/** A preset's strategies with real attacks in place of roles. One that needs a role with no attack is left out. */
+export const linkRoles = (strategies, roles) => strategies.map(s => ({
+  name: s.name,
+  steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : roles[x.role] ? { type: "attack", ...roles[x.role] } : null))
+})).filter(s => !s.steps.includes(null));
+
+/** The strategies a creature really plays. */
+export function strategiesOf(actor) {
+  const config = getConfig(actor), preset = presetOf(config.preset);
+  return preset ? linkRoles(preset.strategies, config.roles) : config.strategies;
+}
+
+/** Its own strategies stay saved underneath, and come back if the preset is taken away. */
+export async function applyPreset(actor, id, { enable = false } = {}) {
+  const preset = presetOf(id), config = getConfig(actor);
+  config.preset = id;
+  config.roles = suggestRoles(actor, preset.strategies);
+  if (enable && !config.never) config.enabled = true;
+  await saveConfig(actor, config);
+}
+
+/** Strategies read from the Multiattack text. @returns {Promise<{strategies: object[], read: boolean, notes: string[]}>} */
+export async function suggest(actor) {
+  const base = baseActor(actor), attacks = attacksOf(base), seen = new Set();
+  const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", id: a.item.id }))
+    .filter(a => !seen.has(a.id + a.kind) && seen.add(a.id + a.kind));
+  const { strategies, ...rest } = readMultiattack(await multiattackOf(base), list);
+  return {
+    ...rest,
+    strategies: strategies.map(s => ({
+      name: s.name, steps: s.steps.map(x => (x.type === "attack" ? { type: "attack", item: x.key.split(".")[0], activity: x.key.split(".")[1] } : x))
+    }))
+  };
+}
+
+export async function applySuggestion(actor, strategies, { enable = false } = {}) {
+  const config = getConfig(actor);
+  Object.assign(config, { strategies, preset: "", roles: {} });
+  if (enable && !config.never) config.enabled = true;
+  await saveConfig(actor, config);
+}
+
+/** Turns the preset into strategies of this creature alone. */
+export async function customize(actor) {
+  const config = getConfig(actor);
+  const linked = strategiesOf(actor);
+  if (linked.length) config.strategies = linked;
+  config.preset = "";
+  config.roles = {};
+  await saveConfig(actor, config);
+}
+
+/** A creature's own strategies as a preset: each different attack becomes a role. Null when there are more than the roles. */
+export function toPreset(actor, strategies) {
+  const names = new Map(), roles = {}, count = { melee: 0, ranged: 0 };
+  for (const step of strategies.flatMap(s => s.steps)) {
+    const key = `${step.item}.${step.activity}`;
+    if (step.type !== "attack" || names.has(key)) continue;
+    const attack = findAttack(baseActor(actor), step);
+    if (!attack) return null;
+    const kind = isRanged(attack.activity) ? "ranged" : "melee";
+    const role = `${kind}${++count[kind]}`;
+    if (!ROLES[role]) return null;
+    names.set(key, role);
+    roles[role] = { item: step.item, activity: step.activity };
+  }
+  return {
+    roles,
+    strategies: strategies.map(s => ({
+      name: s.name, steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : { type: "attack", role: names.get(`${x.item}.${x.activity}`) }))
+    }))
+  };
+}
+
+/* -------------------------------------------- */
+/*  Export and import                           */
+/* -------------------------------------------- */
+
+export function exportLibrary() {
+  const data = { type: MODULE_ID, version: 1, presets: read("presets"), attitudes: read("attitudes") };
+  foundry.utils.saveDataToFile(JSON.stringify(data, null, 2), "application/json", "npc-autopilot-library.json");
+  return data;
+}
+
+/** Reads a library file, keeping only what the module understands. Throws when it is something else. */
+export function parseLibrary(json) {
+  const data = JSON.parse(json);
+  if (data?.type !== MODULE_ID) throw new Error("This is not an NPC Autopilot library.");
+  const out = { presets: {}, attitudes: {} };
+  const validId = id => /^[A-Za-z0-9]{1,32}$/.test(id);
+  for (const [id, p] of Object.entries(data.presets ?? {})) {
+    if (!validId(id) || !Array.isArray(p?.strategies)) continue;
+    const strategies = p.strategies.map(s => ({
+      name: text(s?.name),
+      steps: (Array.isArray(s?.steps) ? s.steps : []).flatMap(x =>
+        (MOVES[x?.type] ? [{ type: x.type }] : x?.type === "attack" && Object.hasOwn(ROLES, x.role) ? [{ type: "attack", role: x.role }] : []))
+    }));
+    out.presets[id] = { name: text(p.name) || "Unnamed preset", strategies };
+  }
+  for (const [id, a] of Object.entries(data.attitudes ?? {})) {
+    if (validId(id) && Object.hasOwn(ORDERS, a?.order)) out.attitudes[id] = cleanAttitude(a);
+  }
+  return out;
+}
+
+/** What an import would replace here, by name. */
+export function clashes(library) {
+  const names = [];
+  for (const key of ["presets", "attitudes"]) {
+    const own = read(key);
+    for (const [id, x] of Object.entries(library[key])) {
+      if (own[id] && !foundry.utils.objectsEqual(own[id], x)) names.push(own[id].name);
+    }
+  }
+  return names;
+}
+
+export async function importLibrary(library) {
+  for (const key of ["presets", "attitudes"]) {
+    if (!foundry.utils.isEmpty(library[key])) await game.settings.set(MODULE_ID, key, { ...read(key), ...library[key] });
+  }
+}
+
+/** Which attitude a token uses: its own, or the sheet's. */
+export function attitudeFor(td) {
+  return attitudeOf(getTargeting(td).attitude || getConfig(td.actor).attitude);
+}

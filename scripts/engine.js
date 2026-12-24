@@ -1,0 +1,685 @@
+// NPC Autopilot — decides and plays one turn. Each step waits for the previous one to be completely over, reactions included.
+
+import {
+  MODULE_ID, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, getTargeting, hasBonusDisengage, isConcealed,
+  isIncapacitated, isRanged, isValidTarget, lastAttacker, markFound, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
+} from "./data.js";
+import { GridMap, cellOf } from "./grid-map.js";
+import { attitudeFor, strategiesOf } from "./library.js";
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const PAUSE = 500;
+const AFTER_REACTION = 1500;
+const EPS = 1e-6;
+
+export class TurnRun {
+  /**
+   * @param {object} options
+   * @param {TokenDocument|null} options.target   a target the GM picked by hand
+   * @param {(status: string|null) => void} options.onStatus
+   * @param {(who: string) => Promise<void>} options.onReaction   called when the GM wants control after a reaction
+   */
+  constructor(td, { target = null, onStatus = () => {}, onReaction = null } = {}) {
+    this.td = td;
+    this.picked = target;
+    this.target = target;
+    this.onStatus = onStatus;
+    this.onReaction = onReaction;
+    this.cancelled = false;
+    this.fast = false;
+    this.log = [];
+    this.dashed = false;
+    this.halted = false;
+    this.escaped = false;
+    this.disengaged = false;
+    this.reactor = null;
+    this.reaches = new Map();
+    this.strategies = strategiesOf(td.actor).filter(s => s.steps.some(x => x.type === "attack"));
+    this.steps = this.strategies[0]?.steps ?? [];
+    this.attitude = attitudeFor(td);
+    this.list = getTargeting(td).list;
+    this.spent = this.#walkedByHand();
+  }
+
+  cancel() {
+    this.cancelled = true;
+    if (this.moving) this.td.stopMovement();
+  }
+
+  /**
+   * Between two steps: wait until nobody is still answering a Midi prompt. A step that took long had a reaction in it,
+   * and the reaction's own effects (Shield's AC) can arrive just after it is over, so it gets a longer pause.
+   */
+  async settle(tookMs = 0) {
+    const end = Date.now() + 10000;
+    while (globalThis.MidiQOL.playerWaits?.known?.().length && Date.now() < end) await wait(100);
+    await wait(tookMs > 2500 ? AFTER_REACTION : this.fast ? 50 : PAUSE);
+  }
+
+  /* -------------------------------------------- */
+  /*  Movement left                               */
+  /* -------------------------------------------- */
+
+  /** Flies only when that is its best speed. */
+  get action() {
+    const m = this.td.actor.system.attributes.movement ?? {};
+    return (m.fly || 0) > (m.walk || 0) ? "fly" : "walk";
+  }
+
+  get speed() {
+    if (["grappled", "restrained"].some(s => this.td.actor.statuses.has(s))) return 0;
+    return Number(this.td.actor.system.attributes.movement?.[this.action]) || 0;
+  }
+
+  /** What the token has moved this turn, by the GM's hand or not. */
+  #walkedByHand() {
+    return (this.td.movementHistory ?? []).reduce((sum, w) => sum + (Number.isFinite(w.cost) ? w.cost : 0), 0);
+  }
+
+  /** What is left of the turn's movement. */
+  get budget() {
+    return this.halted ? 0 : Math.max(0, this.speed * (this.dashed ? 2 : 1) - this.spent);
+  }
+
+  /** This scene and creature allow moving. */
+  get mobile() { return canvas.grid.isSquare && this.speed > 0; }
+
+  /** Moving towards enemies is part of its strategies. */
+  get canMove() { return this.mobile && this.strategies.some(s => s.steps.some(x => x.type === "move")); }
+
+  get standCost() { return this.canMove && this.td.actor.statuses.has("prone") ? this.speed / 2 : 0; }
+
+  /* -------------------------------------------- */
+  /*  Targets                                     */
+  /* -------------------------------------------- */
+
+  map(options = {}) {
+    const enemies = targetsFor(this.td).map(t => t.token);
+    for (const t of this.extraTargets ?? []) if (!enemies.includes(t)) enemies.push(t);
+    return new GridMap(this.td, {
+      action: this.action, enemies,
+      avoid: this.attitude.avoid && !this.disengaged ? canReact : null, ...options,
+      reachOf: e => { if (!this.reaches.has(e.id)) this.reaches.set(e.id, reachOf(e)); return this.reaches.get(e.id); }
+    });
+  }
+
+  /** Visible enemies by walking distance (summons last). */
+  #visible() {
+    if (!this.canMove) return targetsFor(this.td).map(t => t.token);
+    const map = this.map(), near = new Map(), left = new Set(map.enemies), step = canvas.grid.distance;
+    map.expand(Infinity, {
+      maxNodes: 3000,
+      until: node => {
+        if (!map.canStop(node) && !map.isStart(node)) return false;
+        for (const e of left) if (map.distance(node, e) <= step + EPS) { near.set(e.token.id, node.cost); left.delete(e); }
+        return !left.size;
+      }
+    });
+    this.near = near;
+    return targetsFor(this.td, t => near.get(t.id) ?? 1e6).map(t => t.token);
+  }
+
+  /**
+   * Who it goes for, in order, following its attitude. The GM's own pick always comes first.
+   * @returns {{targets: TokenDocument[], search: TokenDocument|null, note: string|null}}  search: hidden enemy to look for
+   */
+  order() {
+    const td = this.td;
+    this.extraTargets = [];
+    const picked = this.picked && isValidTarget(td, this.picked, { downed: true }) ? this.picked : null;
+    if (picked) this.extraTargets.push(picked);
+    let listed = this.list.flatMap(entry => enemiesInCombat(td, { downed: this.attitude.finish }).filter(t => targetUuid(t) === entry.uuid));
+    let order = this.attitude.order, note = null;
+    if (order === "avenger") {
+      const attacker = lastAttacker(td);
+      listed = attacker && enemiesInCombat(td).includes(attacker) ? [attacker] : [];
+      order = listed.length ? "list" : "nearest";
+    }
+    if (["list", "first"].includes(order) && !listed.length) {
+      note = this.list.length ? "Nobody on its target list is here: goes for the nearest" : "No target list: goes for the nearest";
+      order = "nearest";
+    }
+
+    if (order === "first" && !picked) {
+      const prey = listed[0];
+      if (isValidTarget(td, prey, { downed: this.attitude.finish })) {
+        this.extraTargets.push(prey);
+        this.#visible();
+        const step = canvas.grid.distance;
+        const beside = globalThis.MidiQOL.getDistance(td.object, prey.object, { wallsBlock: false, includeCover: false }) <= step + EPS;
+        const shoots = this.strategies.some(s => s.steps.some(x => {
+          const a = findAttack(td.actor, x);
+          return a && rangeOf(a.activity, td, prey) !== "fail";
+        }));
+        if (beside || shoots || !this.canMove || this.near.has(prey.id)) return { targets: [prey], search: null, note };
+        note = `No way to ${prey.name}: acts as Focused`;
+      }
+      else if (isConcealed(td, prey)) return { targets: [], search: prey, note };
+      else note = `${prey.name} is out of sight: acts as Focused`;
+      this.extraTargets = [];
+      order = "list";
+    }
+
+    if (order === "list" && this.attitude.finish) {
+      for (const t of listed) if (!this.extraTargets.includes(t) && isValidTarget(td, t, { downed: true })) this.extraTargets.push(t);
+    }
+    const visible = this.#visible();
+    let targets = visible;
+    if (order === "weakest") {
+      const hp = t => t.actor.system.attributes.hp?.value ?? Infinity;
+      targets = visible.map((t, i) => ({ t, i })).sort((a, b) => hp(a.t) - hp(b.t) || a.i - b.i).map(x => x.t);
+    }
+    if (order === "list") {
+      const first = listed.filter(t => visible.includes(t) || this.extraTargets.includes(t));
+      targets = [...first, ...visible.filter(t => !first.includes(t))];
+    }
+    if (picked) targets = [picked, ...targets.filter(t => t !== picked)];
+    let search = null;
+    if (!targets.length) {
+      const hidden = enemiesInCombat(td).filter(t => isConcealed(td, t));
+      search = listed.find(t => hidden.includes(t)) ?? hidden.sort((a, b) => this.#straight(a) - this.#straight(b))[0] ?? null;
+    }
+    return { targets, search, note };
+  }
+
+  #straight(t) { return globalThis.MidiQOL.getDistance(this.td.object, t.object, { wallsBlock: false, includeCover: false }); }
+
+  /** Enemies next to it that would spoil a ranged attack. */
+  adjacentEnemies() {
+    const step = canvas.grid.distance;
+    return targetsFor(this.td).filter(t => t.distance <= step + EPS && !isIncapacitated(t.token)).map(t => t.token);
+  }
+
+  /** The current target when this attack reaches it, else the first other one in reach. Normal range comes first. */
+  pickTarget(activity, targets) {
+    const ranked = targets.map(t => ({ token: t, range: rangeOf(activity, this.td, t) }));
+    const current = ranked.find(o => o.token === this.target && o.range !== "fail");
+    return (current ?? ranked.find(o => o.range === "normal") ?? ranked.find(o => o.range === "dis"))?.token ?? null;
+  }
+
+  /* -------------------------------------------- */
+  /*  Where to stand                              */
+  /* -------------------------------------------- */
+
+  /**
+   * The cheapest cell to make this attack on this target: normal range, or as close as possible in long range.
+   * @returns {{map: GridMap, node: object, target: TokenDocument, range: string}|null}
+   */
+  spotOn(map, cells, activity, target) {
+    const step = canvas.grid.distance, ranged = isRanged(activity);
+    const entry = map.entry(target), ranges = rangesOf(activity, this.td, target);
+    const normal = cells.filter(c => map.rangeFrom(c, entry, ranges) === "normal");
+    if (normal.length) {
+      // A shooter doesn't stop next to an enemy when it has another place to shoot from.
+      const clear = ranged ? normal.filter(c => map.enemies.every(e => map.distance(c, e) > step + EPS)) : normal;
+      const options = clear.length ? clear : normal;
+      const price = map.costOf(options[0]);
+      const cheapest = options.filter(c => map.costOf(c) <= price + EPS);
+      const node = (price > 0 && !ranged ? cheapest.find(c => map.flanks(c, target)) : null) ?? cheapest[0];
+      return { map, node, target, range: "normal" };
+    }
+    const long = ranges.longRange > ranges.range ? cells.filter(c => map.rangeFrom(c, entry, ranges) === "dis") : [];
+    if (!long.length) return null;
+    const node = long.reduce((a, b) => (map.distance(b, entry) < map.distance(a, entry) - EPS ? b : a));
+    return { map, node, target, range: "dis" };
+  }
+
+  /** Heights worth trying: the current one and, for a flyer, the target's. */
+  #heights(target) {
+    const own = this.td._source.elevation, other = target._source.elevation;
+    return this.action === "fly" && other !== own ? [own, other] : [own];
+  }
+
+  /** Where to go for this attack: the first target with a cell in normal range, else the first in long range. */
+  spotFor(activity, targets, budget = this.budget, maps = new Map()) {
+    let long = null;
+    for (const target of targets) {
+      for (const elevation of this.#heights(target)) {
+        const { map, cells } = this.#cells(maps, elevation, budget);
+        const spot = this.spotOn(map, cells, activity, target);
+        if (spot?.range === "normal") return spot;
+        long ??= spot;
+      }
+    }
+    return long;
+  }
+
+  #cells(maps, elevation, budget) {
+    if (!maps.has(elevation)) {
+      const map = this.map({ elevation });
+      maps.set(elevation, { map, cells: map.reachable(budget) });
+    }
+    return maps.get(elevation);
+  }
+
+  /** Out of every enemy's reach and still in normal range of a target, or null. */
+  escapeSpot(activity, targets) {
+    const map = this.map();
+    for (const node of map.reachable(this.budget)) {
+      if (map.enemies.some(e => map.distance(node, e) <= e.reach + EPS)) continue;
+      const target = targets.find(t => map.rangeFrom(node, map.entry(t), rangesOf(activity, this.td, t)) === "normal");
+      if (target) return { map, node, target };
+    }
+    return null;
+  }
+
+  /** The melee attack a cornered shooter switches to: one of its strategies if possible, else any on the sheet. */
+  meleeAnswer(enemies) {
+    const melee = meleeAttacksOf(this.td.actor);
+    const listed = melee.filter(m => this.strategies.some(s => s.steps.some(x => x.item === m.item.id && x.activity === m.activity.id)));
+    const ordered = this.target && enemies.includes(this.target) ? [this.target, ...enemies] : enemies;
+    for (const attack of [...listed, ...melee]) {
+      const target = ordered.find(e => rangeOf(attack.activity, this.td, e) === "normal");
+      if (target) return { attack, target };
+    }
+    return null;
+  }
+
+  /* -------------------------------------------- */
+  /*  Deciding the turn                           */
+  /* -------------------------------------------- */
+
+  /** Go through a strategy against one target without acting. @returns {{all: boolean, any: boolean, cost: number, dis: boolean}} */
+  #simulate(steps, target, budget, maps, elevation) {
+    const first = this.#cells(maps, elevation, budget);
+    let map = first.map, cells = first.cells, left = budget, spent = 0, walked = false;
+    let node = map.nodes.get(`${map.start.i},${map.start.j}`);
+    // Flying to the target's height is itself a move.
+    let here = map.climb ? null : node;
+    let hits = 0, misses = 0, dis = false;
+    for (const [i, step] of steps.entries()) {
+      if (step.type === "retreat") continue;
+      if (step.type === "move") {
+        if (!this.canMove) continue;
+        const attack = findAttack(this.td.actor, steps.slice(i + 1).find(s => s.type === "attack") ?? {});
+        if (!attack) continue;
+        if (here && map.rangeFrom(here, map.entry(target), rangesOf(attack.activity, this.td, target)) === "normal") continue;
+        if (walked) {
+          map = this.map({ elevation, start: node });
+          cells = map.reachable(left);
+        }
+        const spot = this.spotOn(map, cells, attack.activity, target);
+        if (!spot) continue;
+        node = here = spot.node;
+        const price = map.costOf(node);
+        left -= price;
+        spent += price;
+        walked = true;
+        continue;
+      }
+      const attack = findAttack(this.td.actor, step);
+      const range = attack && here ? map.rangeFrom(here, map.entry(target), rangesOf(attack.activity, this.td, target)) : "fail";
+      if (range === "fail") misses++;
+      else hits++;
+      dis ||= range === "dis";
+    }
+    return { all: hits > 0 && !misses, any: hits > 0, cost: spent, dis };
+  }
+
+  /**
+   * The whole turn, before acting. Target first, then strategy: every strategy is tried on the first target before the
+   * second one is looked at. A strategy that can make all its attacks wins over one that can make only some.
+   * @returns {{kind: string, target?: TokenDocument, steps: object[], text: string, note: string|null}}
+   */
+  decide() {
+    const flight = this.flight();
+    if (flight) return { steps: [], note: null, kind: "flee", flight, target: this.adjacentEnemies()[0] ?? null, text: flight.text };
+    const { targets, search, note } = this.order();
+    const base = { steps: [], note };
+    if (search) return { ...base, kind: "search", target: search, text: `Looks for ${search.name}` };
+    if (!targets.length) return { ...base, kind: "none", text: "It sees no enemy in the combat" };
+    this.targets = targets;
+    const budget = Math.max(0, this.budget - this.standCost), maps = new Map();
+    const unit = canvas.scene.grid.units;
+
+    let partial = null;
+    for (const target of targets) {
+      for (const strategy of this.strategies) {
+        for (const elevation of this.#heights(target)) {
+          const sim = this.#simulate(strategy.steps, target, budget, maps, elevation);
+          if (!sim.any || (!sim.all && partial)) continue;
+          const names = strategy.steps.map(s => findAttack(this.td.actor, s)).filter(Boolean).map(attackLabel).join(", ");
+          const text = `${strategy.name ? `${strategy.name}: ` : ""}${sim.cost ? `moves ${Math.round(sim.cost)} ${unit}, ` : ""}${names} → ${target.name}${strategy.steps.some(x => x.type === "retreat") ? ", steps back" : ""}${sim.dis ? " (long range)" : ""}`;
+          const plan = { ...base, kind: "strategy", target, steps: strategy.steps, strategy, text: text[0].toUpperCase() + text.slice(1) };
+          if (sim.all) return plan;
+          partial = plan;
+        }
+      }
+    }
+    if (partial) return partial;
+    if (!this.canMove) return { ...base, kind: "none", text: "No target in reach" };
+
+    for (const target of targets) {
+      for (const attack of attacksOf(this.td.actor)) {
+        const spot = this.spotFor(attack.activity, [target], budget, maps);
+        if (!spot) continue;
+        const steps = [{ type: "move" }, { type: "attack", item: attack.item.id, activity: attack.activity.id }];
+        return { ...base, kind: "other", target, steps, text: `Nothing planned reaches: ${attackLabel(attack)} → ${target.name}` };
+      }
+    }
+    return { ...base, kind: "dash", target: targets[0], text: `Nobody in reach: Dash towards ${targets[0].name}` };
+  }
+
+  /* -------------------------------------------- */
+  /*  Playing it                                  */
+  /* -------------------------------------------- */
+
+  /** Why the run must stop here, or null. */
+  get stopped() { return this.cancelled ? "you took over" : cannotAct(this.td); }
+
+  /** @returns {Promise<{ok: boolean, reason?: string}>} ok: false hands the turn back to the GM */
+  async play() {
+    if (!this.strategies.length) return { ok: false, reason: "it has no attacks set up" };
+    if (this.stopped) return { ok: false, reason: this.stopped };
+    const hook = Hooks.on("createActiveEffect", effect => this.#onEffect(effect));
+    try {
+      this.onStatus("Thinking…");
+      await wait(50);
+      return await this.#play();
+    } finally {
+      Hooks.off("createActiveEffect", hook);
+    }
+  }
+
+  /** Midi marks whoever uses a reaction with an effect; a declined one leaves nothing. */
+  #onEffect(effect) {
+    if (!effect.statuses?.has("reaction") || effect.target === this.td.actor || effect.parent === this.td.actor) return;
+    this.reactor = effect.parent?.name ?? "Somebody";
+    if (this.handOver && this.moving) this.td.stopMovement();
+  }
+
+  get handOver() { return !!this.onReaction && game.settings.get(MODULE_ID, "handOver"); }
+
+  /** With "Hand over after a reaction" on, wait here until the GM resumes. What the GM walks meanwhile is counted. */
+  async #gate() {
+    if (this.reactor && this.handOver && !this.stopped) {
+      const before = this.#walkedByHand();
+      await this.onReaction(this.reactor);
+      this.spent += Math.max(0, this.#walkedByHand() - before);
+    }
+    this.reactor = null;
+    return this.stopped;
+  }
+
+  async #play() {
+    if (this.standCost) {
+      this.spent += this.standCost;
+      await this.td.actor.toggleStatusEffect("prone", { active: false });
+      this.log.push({ name: "Stands up" });
+    }
+    const plan = this.decide();
+    if (plan.note) this.log.push({ name: plan.note });
+    if (plan.kind === "none") return { ok: false, reason: plan.text.toLowerCase() };
+    if (plan.kind === "flee") return this.flee(plan.flight);
+    if (plan.kind === "search") return this.search(plan.target);
+    this.target = plan.target;
+    if (plan.kind === "dash") return this.dash(plan.target);
+
+    this.steps = plan.steps;
+    const attacks = plan.steps.filter(s => s.type === "attack").length;
+    let made = 0, tried = 0, moved = false;
+    for (const [index, step] of plan.steps.entries()) {
+      const halt = await this.#gate();
+      if (halt) return { ok: false, reason: halt };
+      if (step.type === "move") {
+        const next = plan.steps.slice(index + 1).find(s => s.type === "attack");
+        const attack = next && findAttack(this.td.actor, next);
+        moved = true;
+        if (attack && this.canMove) await this.approach(attack.activity);
+        continue;
+      }
+      if (step.type === "retreat") {
+        await this.stepBack(plan.steps);
+        continue;
+      }
+      tried++;
+      let attack = findAttack(this.td.actor, step);
+      if (!attack) return { ok: false, reason: "an attack in its strategy no longer exists on the sheet" };
+
+      // A shooter with an enemy next to it: melee if it has one, else Disengage or walk out, else shoot anyway.
+      let target = null;
+      if (isRanged(attack.activity)) {
+        const enemies = this.adjacentEnemies();
+        const answer = enemies.length ? this.meleeAnswer(enemies) : null;
+        if (answer) ({ attack, target } = answer);
+        else if (enemies.length) {
+          await this.escape(attack.activity);
+          const after = await this.#gate();
+          if (after) return { ok: false, reason: after };
+        }
+      }
+      target ??= this.pickTarget(attack.activity, this.#standing());
+      // The target fell or moved: use what is left of the movement, once the strategy has allowed moving.
+      if (!target && moved && this.budget > 0 && await this.approach(attack.activity)) {
+        const after = await this.#gate();
+        if (after) return { ok: false, reason: after };
+        target = this.pickTarget(attack.activity, this.#standing());
+      }
+      const name = attackLabel(attack);
+      if (!target) {
+        this.log.push({ name, result: "no target in reach" });
+        continue;
+      }
+      this.target = target;
+      this.onStatus(`Attack ${tried} of ${attacks}: ${name} → ${target.name}`);
+      const started = Date.now();
+      const workflow = await this.attack(attack.activity, target);
+      if (!workflow || workflow.aborted) return { ok: false, reason: `${name} did not finish` };
+      made++;
+      this.log.push({ name, target: target.name, result: workflow.hitTargets?.size ? "hit" : "miss" });
+      this.onStatus(null);
+      await this.settle(Date.now() - started);
+    }
+    const halt = await this.#gate();
+    if (halt) return { ok: false, reason: halt };
+    return made ? { ok: true } : { ok: false, reason: "no target in reach" };
+  }
+
+  /** Targets still worth attacking. When all are gone, the attitude chooses again. */
+  #standing() {
+    const alive = (this.targets ?? []).filter(t => isValidTarget(this.td, t, { downed: this.attitude.finish || t === this.picked }));
+    if (alive.length) return alive;
+    return this.targets = this.order().targets;
+  }
+
+  /** Walk just enough for this attack. @returns {Promise<boolean>} did it move? */
+  async approach(activity) {
+    if (this.budget <= 0) return false;
+    // A cornered shooter is handled when the attack comes.
+    if (isRanged(activity) && this.adjacentEnemies().length) return false;
+    const targets = this.#standing();
+    const first = targets.includes(this.target) ? [this.target, ...targets.filter(t => t !== this.target)] : targets;
+    const spot = this.spotFor(activity, first);
+    if (!spot) return false;
+    this.target = spot.target;
+    return this.walk(spot.map, spot.node);
+  }
+
+  async escape(activity) {
+    if (this.escaped || !this.canMove || this.budget <= 0) return;
+    this.escaped = true;
+    const spot = this.escapeSpot(activity, this.#standing());
+    if (!spot || spot.map.isStart(spot.node)) return;
+    if (hasBonusDisengage(this.td.actor)) await this.disengage("bonus action");
+    this.target = spot.target;
+    await this.walk(spot.map, spot.node);
+  }
+
+  async disengage(cost) {
+    if (this.disengaged) return;
+    this.disengaged = true;
+    // Gambit's looks for an effect with this name before asking for opportunity attacks.
+    await this.td.actor.createEmbeddedDocuments("ActiveEffect", [{
+      name: "Disengage", img: "icons/svg/wingfoot.svg", origin: this.td.actor.uuid,
+      duration: { value: null, units: "seconds", expiry: "turnEnd" }, flags: { [MODULE_ID]: { disengage: true } }
+    }]);
+    this.log.push({ name: `Disengages (${cost})` });
+  }
+
+  /* -------------------------------------------- */
+  /*  Getting away                                */
+  /* -------------------------------------------- */
+
+  /** Enemies that would get an opportunity attack if it walked away now. */
+  #threats() {
+    if (this.disengaged) return [];
+    const map = this.map();
+    return map.enemies.filter(e => canReact(e.token) && map.distance(map.start, e) <= e.reach + EPS).map(e => e.token);
+  }
+
+  /**
+   * The cell farthest from every enemy, never walking out of a reach.
+   * @param {(node: object, map: GridMap) => boolean} [allowed]
+   */
+  #farthest(budget, free, allowed = () => true) {
+    const map = this.map({ avoid: free ? null : canReact });
+    if (!map.enemies.length) return null;
+    const room = n => Math.min(...map.enemies.map(e => map.distance(n, e)));
+    const here = room(map.start);
+    let best = null, most = here;
+    for (const node of map.reachable(budget)) {
+      const space = room(node);
+      if (space > most + EPS && allowed(node, map)) [best, most] = [node, space];
+    }
+    return best ? { map, node: best } : null;
+  }
+
+  /** Uses what is left of the movement to open distance, still able to shoot if it is a shooter. */
+  async stepBack(steps) {
+    if (!this.mobile || this.budget <= 0 || this.stopped) return;
+    if (this.#threats().length) {
+      if (!hasBonusDisengage(this.td.actor) || this.escaped) return void this.log.push({ name: "Stays: stepping back would provoke" });
+      this.escaped = true;
+      await this.disengage("bonus action");
+    }
+    const shots = steps.map(s => findAttack(this.td.actor, s)).filter(a => a && isRanged(a.activity));
+    const targets = this.#standing();
+    const inRange = (node, map) => !shots.length || targets.some(t => shots.every(a => map.rangeFrom(node, map.entry(t), rangesOf(a.activity, this.td, t)) === "normal"));
+    const spot = this.#farthest(this.budget, this.disengaged, inRange);
+    if (spot) await this.walk(spot.map, spot.node);
+  }
+
+  /**
+   * A creature that gives up Disengages and walks away; when it can Disengage as a bonus action, its action is a Dash.
+   * Null when it is still fighting, or cornered with nowhere better to go.
+   */
+  flight() {
+    const hp = this.td.actor.system.attributes.hp ?? {};
+    if (!(this.attitude.retreat > 0) || !(hp.value <= this.attitude.retreat) || !this.mobile || this.picked) return null;
+    const dash = hasBonusDisengage(this.td.actor);
+    const budget = Math.max(0, this.budget - this.standCost + (dash ? this.speed : 0));
+    if (!this.#farthest(budget, true)) return null;
+    return { dash, text: `Low on HP: Disengages and ${dash ? "Dashes" : "runs"} away` };
+  }
+
+  async flee({ dash }) {
+    await this.disengage(dash ? "bonus action" : "action");
+    if (dash) this.dashed = true;
+    this.log.push({ name: dash ? "Dashes away" : "Runs away" });
+    const spot = this.#farthest(this.budget, this.disengaged);
+    if (spot) await this.walk(spot.map, spot.node);
+    const halt = await this.#gate();
+    return halt ? { ok: false, reason: halt } : { ok: true };
+  }
+
+  /** Nobody in reach and no other attack: run towards the target, as far as it goes. */
+  async dash(goal) {
+    this.dashed = true;
+    this.log.push({ name: `Dashes towards ${goal.name}` });
+    if (!await this.runTowards(goal)) return { ok: false, reason: this.stopped ?? `there is no way to ${goal.name}` };
+    const halt = await this.#gate();
+    return halt ? { ok: false, reason: halt } : { ok: true };
+  }
+
+  async runTowards(goal) {
+    const map = this.map(), entry = map.entry(goal), budget = this.budget, step = canvas.grid.distance;
+    const beside = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) && map.distance(n, entry) <= step + EPS });
+    let node;
+    if (beside) node = map.pathTo(beside).filter(n => map.costOf(n) <= budget + EPS && map.canStop(n)).at(-1);
+    else {
+      // Without a way, get as close as walls allow.
+      const here = map.distance(map.start, entry);
+      node = map.reachable(budget).filter(n => map.distance(n, entry) < here - EPS)
+        .reduce((a, b) => (!a || map.distance(b, entry) < map.distance(a, entry) - EPS ? b : a), null);
+    }
+    return node ? this.walk(map, node) : false;
+  }
+
+  /** Spends the action: its Perception against the target's Stealth, which rolls with advantage. Only the GM sees the rolls. */
+  async search(target) {
+    this.onStatus(`Looking for ${target.name}`);
+    const roll = async (actor, skill, extra = {}) =>
+      (await actor.rollSkill({ skill, ...extra }, { configure: false }, { create: false }))?.[0]?.total ?? 0;
+    const seen = await roll(this.td.actor, "prc");
+    const hidden = await roll(target.actor, "ste", { advantage: true });
+    const found = seen >= hidden;
+    this.log.push({ name: `Searches for ${target.name}: Perception ${seen} vs Stealth ${hidden}`, result: found ? "found" : "not found" });
+    if (found) {
+      await markFound(this.td, target);
+      if (this.canMove && this.budget > 0) await this.runTowards(target);
+    }
+    await this.settle();
+    return this.stopped ? { ok: false, reason: this.stopped } : { ok: true };
+  }
+
+  /** @returns {Promise<boolean>} did it move? */
+  async walk(map, node) {
+    const td = this.td;
+    const cells = map.pathTo(node);
+    const climbs = map.climb > EPS;
+    if (!cells.length && !climbs) return false;
+    const price = map.costOf(node);
+    const before = { x: td._source.x, y: td._source.y, elevation: td._source.elevation };
+    const walked = this.#walkedByHand();
+    const direct = game.settings.get(MODULE_ID, "movementMode") === "direct";
+    const waypoints = [];
+    if (climbs) waypoints.push(map.position(map.start, { checkpoint: true }));
+    cells.forEach((c, i) => {
+      const p = cells[i - 1] ?? map.start, n = cells[i + 1];
+      const turns = !n || n.i - c.i !== c.i - p.i || n.j - c.j !== c.j - p.j;
+      if (!direct || turns) waypoints.push(map.position(c, { checkpoint: !direct || !n, snapped: true }));
+    });
+    this.onStatus("Moving");
+    if (game.settings.get(MODULE_ID, "followCamera")) {
+      const end = map.position(node);
+      canvas.animatePan({ x: end.x + (td.width * canvas.grid.size) / 2, y: end.y + (td.height * canvas.grid.size) / 2, duration: 600 });
+    }
+    const started = Date.now();
+    this.moving = true;
+    // Resolves only when every opportunity attack on the way has been answered; false when something stopped it.
+    // Falling to one of them ends the walk right there.
+    const watch = setInterval(() => { if (this.moving && cannotAct(td)) td.stopMovement(); }, 100);
+    let arrived = false;
+    try {
+      arrived = await td.move(waypoints);
+    } finally {
+      clearInterval(watch);
+      this.moving = false;
+    }
+    await td.object?.movementAnimationPromise;
+    const moved = td._source.x !== before.x || td._source.y !== before.y || td._source.elevation !== before.elevation;
+    if (arrived) this.spent += price;
+    else {
+      // Stopped to hand over after a reaction: only what was walked is gone. Stopped by anything else: no more movement.
+      if (this.reactor && this.handOver) this.spent += Math.max(0, this.#walkedByHand() - walked);
+      else this.halted = true;
+      // Stopped at the edge of a reach, between two squares: settle on the nearest one.
+      const { x, y } = map.position(cellOf(td));
+      if (x !== td._source.x || y !== td._source.y) await td.move({ x, y, action: "displace" }, { animate: false });
+    }
+    if (moved || !arrived) this.log.push({ name: arrived ? `Moves ${Math.round(price)} ${canvas.scene.grid.units}` : "Movement stopped" });
+    await this.settle(Date.now() - started - cells.length * 300);
+    return moved;
+  }
+
+  /** The options apply to this attack only: world settings and the GM's own attacks are untouched. */
+  attack(activity, target) {
+    return globalThis.MidiQOL.completeActivityUse(activity, {
+      midiOptions: {
+        targetUuids: [target.uuid],
+        ignoreUserTargets: true,
+        workflowOptions: { autoRollAttack: true, autoFastAttack: true, autoRollDamage: "onHit", fastForwardDamage: true }
+      }
+    }, { configure: false }, {});
+  }
+}
