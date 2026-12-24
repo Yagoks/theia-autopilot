@@ -21,15 +21,15 @@ export const ORDERS = {
   avenger: "Whoever hit it last, or the nearest enemy when nobody has"
 };
 
-/** Hit points a creature with nothing left to prove runs away at, unless the attitude says otherwise. */
-export const RETREAT_HP = 10;
+/** Share of its hit points, in %, at which a Coward gives up the fight. */
+export const RETREAT_AT = 50;
 
 const BUILT_IN = {
   simple: { name: "Simple", order: "nearest", finish: false },
   focused: { name: "Focused", order: "list", finish: false },
   hunter: { name: "Hunter", order: "first", finish: true },
   opportunist: { name: "Opportunist", order: "weakest", avoid: true },
-  coward: { name: "Coward", order: "nearest", retreat: RETREAT_HP },
+  coward: { name: "Coward", order: "nearest", retreat: RETREAT_AT },
   vengeful: { name: "Vengeful", order: "avenger" }
 };
 const PLAIN = { finish: false, avoid: false, retreat: 0 };
@@ -63,12 +63,12 @@ export const attitudeHint = a => [
   `${ORDERS[a.order]}.`,
   a.finish && "Also attacks listed characters at 0 HP.",
   a.avoid && "Never provokes opportunity attacks.",
-  a.retreat > 0 && `Disengages and runs away at ${a.retreat} HP or less.`
+  a.retreat > 0 && `Disengages and runs away at ${a.retreat}% of its HP or less.`
 ].filter(Boolean).join(" ");
 
 const cleanAttitude = a => ({
   name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid,
-  retreat: Math.max(0, Math.floor(Number(a.retreat)) || 0)
+  retreat: Math.clamp(Math.floor(Number(a.retreat)) || 0, 0, 99)
 });
 
 export async function saveAttitude(id, attitude) {

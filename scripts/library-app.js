@@ -2,7 +2,7 @@
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig } from "./data.js";
 import {
-  EXAMPLES, ORDERS, RETREAT_HP, ROLES, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
+  EXAMPLES, ORDERS, RETREAT_AT, ROLES, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
   parseLibrary, presetOf, presets, resetAttitude, rolesIn, saveAttitude, savePreset, stepLabel, suggest, suggestRoles, usersOf
 } from "./library.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
@@ -203,8 +203,8 @@ export class AttitudeEditor extends Base {
       <label class="row">Attacks <select name="order">${Object.entries(ORDERS).map(([k, label]) => `<option value="${k}" ${k === order ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row"><input type="checkbox" name="finish" ${finish ? "checked" : ""}> Also attacks listed characters at 0 HP</label>
       <label class="row"><input type="checkbox" name="avoid" ${avoid ? "checked" : ""}> Never provokes opportunity attacks</label>
-      <label class="row">Disengages and runs away at <input type="number" name="retreat" value="${retreat || ""}" min="0" step="1" placeholder="never"> HP or less</label>
-      <p class="note">Leave it empty to fight to the end. The Coward that comes with the module uses ${RETREAT_HP}.</p>
+      <label class="row">Disengages and runs away at <input type="number" name="retreat" value="${retreat || ""}" min="0" max="99" step="1" placeholder="never"> % of its HP or less</label>
+      <p class="note">Leave it empty to fight to the end. The Coward that comes with the module uses ${RETREAT_AT}%.</p>
       <footer><button type="button" data-action="save"><i class="fa-solid fa-floppy-disk"></i> Save</button></footer>`;
   }
 }

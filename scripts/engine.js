@@ -582,11 +582,11 @@ export class TurnRun {
 
   /**
    * A creature that gives up Disengages and walks away; when it can Disengage as a bonus action, its action is a Dash.
-   * Null when it is unhurt, still fighting, or cornered with nowhere better to go.
+   * Null when it is still fighting, or cornered with nowhere better to go.
    */
   flight() {
     const hp = this.td.actor.system.attributes.hp ?? {};
-    if (!(this.attitude.retreat > 0) || !(hp.value <= this.attitude.retreat) || hp.value >= hp.max || !this.mobile || this.picked) return null;
+    if (!(this.attitude.retreat > 0) || !hp.max || hp.value / hp.max > this.attitude.retreat / 100 || !this.mobile || this.picked) return null;
     const dash = hasBonusDisengage(this.td.actor);
     const budget = Math.max(0, this.budget - this.standCost + (dash ? this.speed : 0));
     if (!this.#farthest(budget, true)) return null;
