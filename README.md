@@ -29,7 +29,7 @@ If no strategy reaches anybody, it uses another attack of the sheet that does, o
 | Focused | The first name on the token's target list it can reach, then anybody else |
 | Hunter | Only the first name on the list, and finishes it when it falls |
 | Opportunist | The enemy with the fewest hit points it can reach; never provokes opportunity attacks |
-| Coward | The nearest; at 10 HP or less it Disengages and runs away |
+| Coward | The nearest; once hurt and at 10 HP or less, it Disengages and runs away |
 | Vengeful | Whoever hit it last |
 
 The robot button on the token HUD gives one or more tokens an attitude and a target list of their own.

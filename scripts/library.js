@@ -181,7 +181,8 @@ export async function applyPreset(actor, id, { enable = false } = {}) {
 /** Strategies read from the Multiattack text. @returns {Promise<{strategies: object[], read: boolean, notes: string[]}>} */
 export async function suggest(actor) {
   const base = baseActor(actor), attacks = attacksOf(base), seen = new Set();
-  const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", id: a.item.id }))
+  const thrown = a => !isRanged(a.activity) && Number(a.item.system.range?.value) > (Number(a.activity.range?.reach) || 5);
+  const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", thrown: thrown(a), id: a.item.id }))
     .filter(a => !seen.has(a.id + a.kind) && seen.add(a.id + a.kind));
   const { strategies, ...rest } = readMultiattack(await multiattackOf(base), list);
   return {

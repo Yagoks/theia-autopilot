@@ -16,6 +16,7 @@ function weaponsOf(attacks) {
     const kind = note.includes("ranged") ? "ranged" : note.includes("melee") ? "melee" : a.kind;
     const weapon = weapons.get(key) ?? { key, special: note.includes("only") };
     weapon[kind] ??= a.key;
+    if (a.thrown) weapon.ranged ??= a.key;
     weapons.set(key, weapon);
   }
   return [...weapons.values()];
@@ -94,7 +95,7 @@ function strategiesFrom(groups) {
 
 /**
  * @param {string|null} text   the Multiattack description, without markup
- * @param {{key: string, name: string, kind: "melee"|"ranged"}[]} attacks   attacks of the sheet, in order
+ * @param {{key: string, name: string, kind: "melee"|"ranged", thrown?: boolean}[]} attacks   attacks of the sheet, in order
  * @returns {{strategies: {name: string, steps: object[]}[], read: boolean, notes: string[]}}
  *   read: false when the text gave nothing and the proposal is one attack per turn
  */

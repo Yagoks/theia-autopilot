@@ -208,6 +208,12 @@ export class TurnRun {
   spotOn(map, cells, activity, target) {
     const step = canvas.grid.distance, ranged = isRanged(activity);
     const entry = map.entry(target), ranges = rangesOf(activity, this.td, target);
+    // A spear or a dagger is thrown only when its owner can't get next to the target.
+    const reach = this.#throwReach(activity, ranges);
+    if (reach) {
+      const near = cells.filter(c => map.rangeFrom(c, entry, { range: reach, longRange: 0 }) === "normal");
+      if (near.length) cells = near;
+    }
     const normal = cells.filter(c => map.rangeFrom(c, entry, ranges) === "normal");
     if (normal.length) {
       // A shooter doesn't stop next to an enemy when it has another place to shoot from.
@@ -222,6 +228,12 @@ export class TurnRun {
     if (!long.length) return null;
     const node = long.reduce((a, b) => (map.distance(b, entry) < map.distance(a, entry) - EPS ? b : a));
     return { map, node, target, range: "dis" };
+  }
+
+  /** Reach of a melee weapon that can also be thrown, else null. */
+  #throwReach(activity, ranges) {
+    const reach = Number(activity.range?.reach) || canvas.grid.distance;
+    return !isRanged(activity) && ranges.range > reach ? reach : null;
   }
 
   /** Heights worth trying: the current one and, for a flyer, the target's. */
@@ -281,6 +293,7 @@ export class TurnRun {
 
   /** Go through a strategy against one target without acting. @returns {{all: boolean, any: boolean, cost: number, dis: boolean}} */
   #simulate(steps, target, budget, maps, elevation) {
+    if (!canvas.grid.isSquare) return this.#simulateStill(steps, target);
     const first = this.#cells(maps, elevation, budget);
     let map = first.map, cells = first.cells, left = budget, spent = 0, walked = false;
     let node = map.nodes.get(`${map.start.i},${map.start.j}`);
@@ -293,7 +306,8 @@ export class TurnRun {
         if (!this.canMove) continue;
         const attack = findAttack(this.td.actor, steps.slice(i + 1).find(s => s.type === "attack") ?? {});
         if (!attack) continue;
-        if (here && map.rangeFrom(here, map.entry(target), rangesOf(attack.activity, this.td, target)) === "normal") continue;
+        const ranges = rangesOf(attack.activity, this.td, target), reach = this.#throwReach(attack.activity, ranges);
+        if (here && map.rangeFrom(here, map.entry(target), reach ? { range: reach, longRange: 0 } : ranges) === "normal") continue;
         if (walked) {
           map = this.map({ elevation, start: node });
           cells = map.reachable(left);
@@ -314,6 +328,13 @@ export class TurnRun {
       dis ||= range === "dis";
     }
     return { all: hits > 0 && !misses, any: hits > 0, cost: spent, dis };
+  }
+
+  /** On hex and gridless scenes it doesn't move: Midi's own range check from where it stands decides. */
+  #simulateStill(steps, target) {
+    const ranges = steps.map(s => findAttack(this.td.actor, s)).filter(Boolean).map(a => rangeOf(a.activity, this.td, target));
+    const hits = ranges.filter(r => r !== "fail").length;
+    return { all: hits > 0 && hits === ranges.length, any: hits > 0, cost: 0, dis: ranges.includes("dis") };
   }
 
   /**
@@ -561,11 +582,11 @@ export class TurnRun {
 
   /**
    * A creature that gives up Disengages and walks away; when it can Disengage as a bonus action, its action is a Dash.
-   * Null when it is still fighting, or cornered with nowhere better to go.
+   * Null when it is unhurt, still fighting, or cornered with nowhere better to go.
    */
   flight() {
     const hp = this.td.actor.system.attributes.hp ?? {};
-    if (!(this.attitude.retreat > 0) || !(hp.value <= this.attitude.retreat) || !this.mobile || this.picked) return null;
+    if (!(this.attitude.retreat > 0) || !(hp.value <= this.attitude.retreat) || hp.value >= hp.max || !this.mobile || this.picked) return null;
     const dash = hasBonusDisengage(this.td.actor);
     const budget = Math.max(0, this.budget - this.standCost + (dash ? this.speed : 0));
     if (!this.#farthest(budget, true)) return null;
