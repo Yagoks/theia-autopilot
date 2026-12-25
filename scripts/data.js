@@ -181,6 +181,10 @@ export function reachOf(enemy) {
 export const hasBonusDisengage = actor => actor.items.some(i =>
   /^(nimble escape|cunning action)/i.test(i.name) || (/disengage/i.test(i.name) && [...(i.system.activities ?? [])].some(a => a.activation?.type === "bonus")));
 
+/** "Being within 5 feet of an enemy doesn't impose Disadvantage on its ranged attacks." */
+export const shootsClose = actor => actor.items.some(i => i.type === "feat" && (/^(crossbow expert|gunner)$/i.test(i.name)
+  || /within 5 feet of an? (enemy|hostile creature|creature)[^.]{0,30}(doesn['’]t|does not|don['’]t) (impose|give|have)[^.]{0,20}disadvantage/i.test((i.system.description?.value ?? "").replace(/<[^>]+>|&(?:amp;)?Reference\[|\]/g, "").replace(/\s+/g, " "))));
+
 /** Could this enemy make an opportunity attack right now? */
 export const canReact = enemy => !isIncapacitated(enemy) && !globalThis.MidiQOL.hasUsedReaction?.(enemy.actor);
 

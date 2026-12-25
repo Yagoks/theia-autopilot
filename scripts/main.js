@@ -155,6 +155,8 @@ function offer(combat) {
   const actor = combatant?.actor;
   const config = actor && !blockedReason(actor) ? getConfig(actor) : null;
   if (!config?.enabled || config.never || combatant.token?.parent !== canvas.scene) return TurnCard.shut();
+  // In a busy world the news of a turn can arrive seconds late, with its card already open or even playing.
+  if (TurnCard.current?.isFor(combatant)) return;
   markPost(combatant);
   return TurnCard.open(combatant);
 }

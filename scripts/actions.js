@@ -1,7 +1,7 @@
 // NPC Autopilot — what a creature can do. Every action (weapon, feature or spell) carries a tag that says what it is for,
 // so the autopilot never needs to know an ability by name.
 
-import { classify, effectsOf } from "./classify.js";
+import { classify, effectsOf, onlyType, rangeInText } from "./classify.js";
 import { MODULE_ID, alliesOf, enemiesInCombat, freeLine, gapBetween, isValidTarget } from "./data.js";
 
 export const TAGS = {
@@ -59,6 +59,9 @@ export function actionsOf(actor) {
 }
 
 export const taggedAs = (actor, tag) => actionsOf(actor).filter(a => a.tag === tag);
+
+/** A real spell, not a cantrip. */
+export const isLevelled = action => isSpell(action) && spellLevel(action) > 0;
 
 /** Weapons, natural attacks and cantrips: nothing runs out when they are used. */
 export function isFree(action) {
@@ -141,6 +144,11 @@ export function plainRange(activity) {
   if (area?.fromSelf) return area.size;
   const { units, value } = inner.range ?? {};
   if (units === "touch") return step;
+  // A sheet with its range only in the text says "self" or nothing here.
+  if ((units === "self" || !units) && !inner.target?.template?.type && inner.target?.affects?.type !== "self") {
+    const said = rangeInText(inner.item);
+    if (said) return said;
+  }
   if (units === "self") return 0;
   if (["any", "spec"].includes(units) || !units) return units === "any" ? 1e5 : step;
   return Number(value) || step;
@@ -266,6 +274,32 @@ export async function choosing(activity, run) {
   }
 }
 
+/** In hand or thrown: Midi asks about every weapon that can be both, unless it is told. */
+export function attackModeFor(activity, td, target) {
+  const inner = innerOf(activity), modes = (inner.item?.system.attackModes ?? []).map(m => m.value).filter(v => v && !v.endsWith("offhand"));
+  if (inner.type !== "attack" || !modes.length) return undefined;
+  const near = inner.actionType === "mwak" && gapBetween(td, target) <= (Number(inner.range?.reach) || canvas.grid.distance) + 0.01;
+  const far = v => v === "ranged" || v.startsWith("thrown");
+  return (near ? modes.find(v => !far(v)) : modes.find(far)) ?? modes[0];
+}
+
+/** Any other window about the rolls of this action (which ammunition, which kind of damage) gets its usual answer. */
+export async function answering(activity, run) {
+  const inner = innerOf(activity);
+  const hook = Hooks.on("renderRollConfigurationDialog", app => {
+    if (app.config?.subject?.item !== inner.item) return;
+    setTimeout(() => {
+      const root = app.element;
+      if (app.rendered) (root.querySelector("footer button[autofocus], button.default") ?? root.querySelector("button[data-action=normal], footer button, button[type=submit]"))?.click();
+    }, 50);
+  });
+  try {
+    return await run();
+  } finally {
+    Hooks.off("renderRollConfigurationDialog", hook);
+  }
+}
+
 /** Average damage, to choose among several attacks. An area counts for more. */
 export function damageOf(action) {
   const inner = innerOf(action.activity);
@@ -283,6 +317,16 @@ export function damageOf(action) {
 /* -------------------------------------------- */
 /*  Effects                                     */
 /* -------------------------------------------- */
+
+/** Can this hinder that creature at all? Its kind, its immunities, and no more on one that can't act already. */
+export function bothers(action, target) {
+  const inner = innerOf(action.activity), { actor } = target, only = onlyType(inner.item);
+  if (only && (actor.system.details?.type?.value ?? "humanoid") !== only) return false;
+  if (["incapacitated", "paralyzed", "stunned", "unconscious", "petrified"].some(s => actor.statuses.has(s))) return false;
+  const effects = effectsOf(inner), immune = actor.system.traits?.ci?.value ?? new Set();
+  const useless = e => e.statuses?.size > 0 && !(e.system?.changes?.length) && [...e.statuses].every(s => immune.has(s));
+  return !effects.length || !effects.every(useless);
+}
 
 /** Names of what the action leaves on its target; empty when it leaves nothing the sheet can show. */
 export const marksOf = action => effectNames(innerOf(action.activity));

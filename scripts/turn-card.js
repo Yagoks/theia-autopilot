@@ -36,6 +36,7 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
   constructor(combatant) {
     super({ position: { left: 120, top: 120 } });
     this.combatant = combatant;
+    this.turn = `${combatant.combat?.round}.${combatant.combat?.turn}`;
     this.td = combatant.token;
     this.targetId = null;
     this.picked = false;
@@ -70,6 +71,9 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
     const { combat } = this.combatant;
     return !combat?.started || combat.combatant !== this.combatant;
   }
+
+  /** Is this the card of this very turn? */
+  isFor(combatant) { return this.combatant === combatant && this.turn === `${combatant.combat?.round}.${combatant.combat?.turn}`; }
 
   setAuto(on) { return on ? this.combatant.setFlag(MODULE_ID, "auto", true) : this.combatant.unsetFlag(MODULE_ID, "auto"); }
 

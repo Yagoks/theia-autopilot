@@ -35,6 +35,8 @@ Small icons on the NPC sheet show the tags. Click one, or use *⋮ › Autopilot
 is for, or **Not used**. Your choice goes with the item wherever it is copied; **Automatic** goes back to reading the activity.
 
 - **Any attack**, in a strategy, picks the strongest Attack action that can be used at that moment.
+- An attack that costs a bonus action comes on top of the turn, never in place of the action.
+- Control is not wasted on a creature that is immune, already helpless, or of a kind the spell can't affect.
 - **Special attack** picks only among those that run out or have no attack roll: breaths, spells with slots, homebrew saves.
 - Control and Utility are used by creatures whose attitude says so, like Controller, Healer and Support.
 - **Suggest** also picks the attitude of a creature that is still Simple: Versatile when it has Control and attacks, Controller when
@@ -106,7 +108,9 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 - **Levitate:** acts from where it is. **Silenced:** no spells with verbal components.
 - Under Command, Compulsion and the like it gives the turn back.
 - It stands up when prone, stays put when grappled, and gives the turn back when frightened, charmed or hidden by the GM.
-- With no enemy in sight it spends its action looking for a hidden one: Perception against Stealth with advantage.
+- With nobody in sight it heads for the fight, as if it heard it: it walks, looks again, attacks if it can, and Dashes if not.
+  Creatures that guard a post stay there.
+- With only hidden enemies left it spends its action looking for one: Perception against Stealth with advantage.
 - It keeps out of teleports, floor changes and regions with a script that only runs on entering. Review them in the
   settings, under **Regions NPCs avoid**.
 

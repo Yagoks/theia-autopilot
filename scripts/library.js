@@ -1,7 +1,7 @@
 // NPC Autopilot — the world's library: presets made of roles, and attitudes.
 
 import { MODULE_ID, attackLabel, attacksOf, baseActor, findAttack, getConfig, getTargeting, isMelee, isRanged, multiattackOf, saveConfig } from "./data.js";
-import { actionsOf, innerOf, isFree, whoFor } from "./actions.js";
+import { actionsOf, innerOf, isFree, isLevelled, whoFor } from "./actions.js";
 import { GROUND } from "./ground.js";
 import { readMultiattack } from "./multiattack.js";
 
@@ -252,6 +252,11 @@ export async function suggest(actor) {
   const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", thrown: thrown(a), id: a.item.id }))
     .filter(a => !seen.has(a.id + a.kind) && seen.add(a.id + a.kind));
   const { strategies, ...rest } = readMultiattack(await multiattackOf(base), list);
+  // A spellcaster whose attack works near and far keeps its distance.
+  const attackAt = x => attacks.find(a => `${a.item.id}.${a.activity.id}` === x.key), plainName = a => a?.item.name.replace(/\s*\([^)]*\)\s*$/, "");
+  const names = new Set(strategies.flatMap(s => s.steps).filter(x => x.type === "attack").map(x => plainName(attackAt(x))));
+  const shoot = strategies.findIndex(s => s.name === "Shoot" && s.steps.every(x => x.type !== "attack" || Number(attackAt(x)?.activity.range?.value ?? 0) >= 60));
+  if (shoot > 0 && names.size === 1 && all.some(isLevelled)) strategies.unshift(...strategies.splice(shoot, 1));
   // Nothing but spells or features: whichever fits best each turn.
   if (!strategies.length && all.length) return { ...rest, strategies: [{ name: "", steps: [{ type: "move" }, { type: "attack", any: true }] }] };
   // Breaths, spells and the like come first, while they last.

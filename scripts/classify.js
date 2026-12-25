@@ -54,6 +54,15 @@ function effectSign(effect) {
 const wordsOf = item => (item?.system?.description?.value ?? "")
   .replace(/<[^>]+>|@\w+\[[^\]]*\]|&(?:amp;)?Reference\[(?:\w+=)?([^\]\s=]+)[^\]]*\]/g, " $1 ").replace(/\s+/g, " ").toLowerCase();
 
+const TYPES = "aberration|beast|celestial|construct|dragon|elemental|fey|fiend|giant|humanoid|monstrosity|ooze|plant|undead";
+const ONLY_TYPE = new RegExp(`\\b(?:choose|target|against|on|each|one|two|three|a|an)\\s+(?:a |an |one )?(${TYPES})s?\\b(?=[^.]{0,30}(?:you|it|the \\w+|he|she|they) can see|[^.]{0,20}within)`);
+
+/** "Choose a Humanoid that you can see": the only kind of creature it works on, or null. */
+export const onlyType = item => wordsOf(item).slice(0, 400).match(ONLY_TYPE)?.[1] ?? null;
+
+/** "One creature it can see within 30 feet", for sheets that say it only in the text. */
+export const rangeInText = item => Number(wordsOf(item).match(/\bwithin (\d+) (?:feet|ft)/)?.[1]) || 0;
+
 /** "One creature grappled by the chuul": useless on anybody else. */
 export const needsGrappled = item => /\b(creature|target)s? (that is |it has )?grappled (by|creature)?/.test(wordsOf(item));
 
