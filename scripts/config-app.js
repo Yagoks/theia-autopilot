@@ -1,11 +1,13 @@
 // NPC Autopilot — the window on the creature's sheet: on/off, attitude, and a preset or strategies of its own.
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig, multiattackOf, saveConfig } from "./data.js";
-import { ROLES, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestRoles, toPreset } from "./library.js";
+import { ANY, ROLES, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestRoles, toPreset } from "./library.js";
+import { TAGS, actionsOf } from "./actions.js";
+import { TagEditor } from "./tag-editor.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
 
 const esc = s => foundry.utils.escapeHTML(String(s));
-const valueOf = step => `${step.item}.${step.activity}`;
+const valueOf = step => (step.any ? "any" : `${step.item}.${step.activity}`);
 
 export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
   constructor(actor) {
@@ -23,6 +25,7 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
     position: { width: 460, height: "auto" },
     actions: {
       async save() { await saveConfig(this.actor, this.config); this.close(); },
+      tags() { new TagEditor(this.actor, { onSave: () => this.render() }).render({ force: true }); },
       async suggest() {
         const { strategies, read, notes } = await suggest(this.actor);
         this.config.strategies = strategies;
@@ -59,6 +62,11 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
   };
 
   get attacks() {
+    const any = { value: "any", label: ANY, step: { any: true } };
+    return this.linkable.concat(attacksOf(this.actor).length > 1 ? any : []);
+  }
+
+  get linkable() {
     return attacksOf(this.actor).map(a => ({ value: `${a.item.id}.${a.activity.id}`, label: attackLabel(a), step: { item: a.item.id, activity: a.activity.id } }));
   }
 
@@ -70,10 +78,14 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
     // The Multiattack allows as many attacks as its longest reading.
     const limit = read ? Math.max(...proposed.map(s => s.steps.filter(x => x.type === "attack").length)) : null;
     const div = document.createElement("div");
-    if (blocked || !attacks.length) {
-      div.innerHTML = `<p class="note">${blocked ?? "This creature has no attacks on its sheet."}</p>`;
+    const actions = actionsOf(actor);
+    if (blocked || !actions.length) {
+      div.innerHTML = `<p class="note">${blocked ?? "This creature has no actions on its sheet."}</p>`;
       return div;
     }
+    const counts = Object.entries(TAGS).map(([k, t]) => `${actions.filter(a => a.tag === k).length} ${t.label}`).join(", ");
+    const tags = `<h4>Actions</h4><p class="note">Tagged: ${counts}. Tags say what each action, feature or spell is for.</p>
+      <button type="button" data-action="tags"><i class="fa-solid fa-tags"></i> Tag its actions…</button>`;
     const preset = presetOf(config.preset);
     div.innerHTML = `
       <label class="row"><input type="checkbox" name="enabled" ${config.enabled ? "checked" : ""} ${config.never ? "disabled" : ""}> Ask to autoplay on its turn</label>
@@ -81,12 +93,14 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
       <label class="row">Attitude <select name="attitude">${Object.entries(attitudes()).map(([k, a]) =>
         `<option value="${k}" ${k === config.attitude ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></label>
       <p class="note">${esc(attitudeHint(attitudeOf(config.attitude)))}</p>
+      ${tags}
       <h4>Strategies</h4>
+      ${attacks.length ? "" : `<p class="warn">Nothing is tagged Attack yet.</p>`}
       <label class="row">Use <select name="preset"><option value="">Its own strategies</option>${presets().map(p =>
         `<option value="${p.id}" ${p.id === config.preset ? "selected" : ""}>Preset: ${esc(p.name)}</option>`).join("")}</select></label>
       ${multi ? `<p class="note"><b>Multiattack:</b> ${esc(multi)}</p>` : ""}
       ${(this.notes ?? []).map(n => `<p class="warn">${esc(n)}</p>`).join("")}
-      ${preset ? this.#presetHTML(preset) : `${strategiesHTML(config.strategies, attacks, valueOf, limit)}
+      ${preset ? this.#presetHTML(preset) : !attacks.length ? "" : `${strategiesHTML(config.strategies, attacks, valueOf, limit)}
         <button type="button" data-action="suggest" data-tooltip="Replaces the strategies below; nothing is saved until you press Save"><i class="fa-solid fa-wand-magic-sparkles"></i> Suggest from ${multi ? "Multiattack" : "its attacks"}</button>
         <button type="button" data-action="saveAsPreset"><i class="fa-solid fa-book-medical"></i> Save as preset…</button>`}
       <footer><button type="button" data-action="save"><i class="fa-solid fa-floppy-disk"></i> Save</button></footer>`;
@@ -97,7 +111,7 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
     const { roles } = this.config;
     const links = rolesIn(preset.strategies).map(r => {
       const value = roles[r] && findAttack(this.actor, roles[r]) ? valueOf(roles[r]) : "";
-      return `<label class="row">${ROLES[r]} <select name="role" data-role="${r}"><option value="">None</option>${this.attacks.map(a =>
+      return `<label class="row">${ROLES[r]} <select name="role" data-role="${r}"><option value="">None</option>${this.linkable.map(a =>
         `<option value="${a.value}" ${a.value === value ? "selected" : ""}>${esc(a.label)}</option>`).join("")}</select></label>`;
     }).join("");
     const lines = preset.strategies.map(s => {

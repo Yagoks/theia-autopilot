@@ -41,3 +41,9 @@
 .theia-autopilot .summary { margin: 0.5rem 0; padding-left: 1.4rem; }
 .theia-autopilot .summary .off { opacity: 0.5; }
 .theia-autopilot .row input[type=number] { flex: 0 0 4.5rem; width: 4.5rem; }
+.theia-autopilot .tags img { width: 28px; height: 28px; border: 0; flex: none; }
+.theia-autopilot .tags select { flex: 0 0 7rem; }
+.theia-autopilot .tags li { border-left: 3px solid transparent; padding-left: 0.4rem; }
+.theia-autopilot .tags .tag-attack { border-color: #c0392b; }
+.theia-autopilot .tags .tag-defense { border-color: #3f8fd6; }
+.theia-autopilot .tags .tag-utility { border-color: #d6a63f; }

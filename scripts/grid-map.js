@@ -277,6 +277,13 @@ export class GridMap {
     return boxDistance(cell, this.size, e.cell, e.size, heightGap(this.elevation, this.size, e.token._source.elevation, e.size));
   }
 
+  /** Feet in a straight line from the creature's edge on this cell to the middle of the target's nearest square. */
+  straight(cell, e) {
+    const gap = (p, ps, q, qs) => Math.max(0, q - (p + ps - 1), p - (q + qs - 1));
+    const di = gap(cell.i, this.size.h, e.cell.i, e.size.h), dj = gap(cell.j, this.size.w, e.cell.j, e.size.w);
+    return Math.hypot(di && di - 0.5, dj && dj - 0.5) * canvas.grid.distance;
+  }
+
   /** Distance between two entries (see `entry`), wherever the creature is. */
   between(a, b) {
     return boxDistance(a.cell, a.size, b.cell, b.size, heightGap(a.token._source.elevation, a.size, b.token._source.elevation, b.size));

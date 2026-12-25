@@ -1,5 +1,7 @@
 // NPC Autopilot — what is stored on the sheet, and who may be automated or attacked.
 
+import { innerOf, plainRange, taggedAs } from "./actions.js";
+
 export const MODULE_ID = "theia-autopilot";
 
 /** The world actor behind a token: the configuration lives there, so every token of the creature shares it. */
@@ -38,12 +40,14 @@ export function blockedReason(actor) {
   return null;
 }
 
-export const attacksOf = actor => (actor?.items ?? []).filter(i => i.system.activities)
-  .flatMap(item => [...item.system.activities].filter(a => a.type === "attack").map(activity => ({ item, activity })));
+/** Every action tagged Attack, in sheet order. */
+export const attacksOf = actor => taggedAs(actor, "attack");
 
+/** Actions of the same item are told apart by their own name; a spell inside a feature by the spell's. */
 export function attackLabel({ item, activity }) {
-  const several = [...item.system.activities].filter(a => a.type === "attack").length > 1;
-  const plain = !activity.name || /^(midi )?attack$/i.test(activity.name);
+  if (activity.type === "cast") return activity.cachedSpell?.name ?? activity.name ?? item.name;
+  const several = item.system.activities.size > 1;
+  const plain = !activity.name || /^((midi )?(attack|save|heal|use|damage|cast)|expend use)$/i.test(activity.name);
   return several && !plain ? `${item.name} (${activity.name})` : item.name;
 }
 
@@ -117,8 +121,9 @@ export function enemiesInCombat(td, options) {
   return td.parent.tokens.filter(t => inCombat.has(t.id) && isEnemy(td, t, options));
 }
 
-function freeLine(a, b) {
-  const point = t => ({ ...t.getCenterPoint(t._source), elevation: t._source.elevation });
+/** No wall between a token and another one, or a point on the map. */
+export function freeLine(a, b) {
+  const point = t => (t._source ? { ...t.getCenterPoint(t._source), elevation: t._source.elevation } : { ...t, elevation: a._source.elevation });
   return !CONFIG.Canvas.polygonBackends.sight.testCollision(point(a), point(b),
     { type: "sight", mode: "any", level: a.parent.levels?.get(a._source.level) });
 }
@@ -141,18 +146,23 @@ export function targetsFor(td, walk = null, options = {}) {
     .sort((a, b) => a.summon - b.summon || a.walk - b.walk || a.distance - b.distance || a.ac - b.ac);
 }
 
-/** "normal", "dis" (long range) or "fail". */
-export const rangeOf = (activity, td, target) =>
-  globalThis.MidiQOL.checkActivityRange(activity, td.object, new Set([target.object]), false).result;
+const isRoll = activity => innerOf(activity).type === "attack";
 
-/** Normal and long range of an attack, with the bonuses Midi knows about. */
+/** "normal", "dis" (long range) or "fail". Midi measures attack rolls; the rest goes by its own range. */
+export function rangeOf(activity, td, target) {
+  if (isRoll(activity)) return globalThis.MidiQOL.checkActivityRange(innerOf(activity), td.object, new Set([target.object]), false).result;
+  return gapBetween(td, target) <= plainRange(activity) + 0.01 && freeLine(td, target) ? "normal" : "fail";
+}
+
+/** Normal and long range, with the bonuses Midi knows about. */
 export function rangesOf(activity, td, target) {
-  const { range, longRange } = globalThis.MidiQOL.checkActivityRange(activity, td.object, new Set([target.object]), false);
+  if (!isRoll(activity)) return { range: plainRange(activity), longRange: 0 };
+  const { range, longRange } = globalThis.MidiQOL.checkActivityRange(innerOf(activity), td.object, new Set([target.object]), false);
   return { range: range ?? 0, longRange: longRange ?? 0 };
 }
 
-export const isRanged = activity => ["rwak", "rsak"].includes(activity.actionType);
-export const isMelee = activity => ["mwak", "msak"].includes(activity.actionType);
+export const isRanged = activity => ["rwak", "rsak"].includes(innerOf(activity).actionType);
+export const isMelee = activity => ["mwak", "msak"].includes(innerOf(activity).actionType);
 export const isIncapacitated = td => globalThis.MidiQOL.checkIncapacitated(td.object);
 
 /** Melee attacks a creature can use right now (NPC natural weapons count as equipped). */
@@ -181,6 +191,10 @@ export const lastAttacker = td => td.parent.tokens.get(combatantOf(td)?.getFlag(
 /*  What a fight leaves behind                  */
 /* -------------------------------------------- */
 
+/** Actions with no visible effect remember who already got them in this combat. */
+export const helpGiven = (td, key) => combatantOf(td)?.getFlag(MODULE_ID, "given")?.[key] ?? [];
+export const noteHelp = (td, key, ids) => combatantOf(td)?.setFlag(MODULE_ID, "given", { [key]: [...new Set([...helpGiven(td, key), ...ids])] });
+
 /** The target a creature that never changes its mind is after. */
 export const preyOf = td => td.parent.tokens.get(combatantOf(td)?.getFlag(MODULE_ID, "prey") ?? "") ?? null;
 export const setPrey = (td, prey) => combatantOf(td)?.setFlag(MODULE_ID, "prey", prey.id);
@@ -194,11 +208,11 @@ export const setPost = combatant => {
 
 export const lastCaster = () => game.combat?.getFlag(MODULE_ID, "caster") ?? null;
 
-/** Allies in the combat that are still standing. */
-export function alliesOf(td) {
+/** Allies in the combat that are still standing; `downed` adds the ones at 0 HP. */
+export function alliesOf(td, { downed = false } = {}) {
   const inCombat = new Set(game.combat?.combatants.map(c => c.tokenId));
   return td.parent.tokens.filter(t => t !== td && inCombat.has(t.id) && t.actor && t.object && !t.hidden && t.disposition === td.disposition
-    && (t.level ?? null) === (td.level ?? null) && hp(t.actor) > 0);
+    && (t.level ?? null) === (td.level ?? null) && (downed || hp(t.actor) > 0));
 }
 
 /** Straight distance between two tokens, as Midi measures it. */

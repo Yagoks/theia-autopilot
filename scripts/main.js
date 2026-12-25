@@ -7,6 +7,7 @@ import { GridMap, isRiskyRegion } from "./grid-map.js";
 import * as library from "./library.js";
 import { Library } from "./library-app.js";
 import { RegionList } from "./region-list.js";
+import { TagEditor } from "./tag-editor.js";
 import { TargetList } from "./target-list.js";
 import { TurnCard } from "./turn-card.js";
 import { watchGambit } from "./waits.js";
@@ -42,7 +43,7 @@ Hooks.once("init", () => {
     scope: "client", config: true, type: Boolean, default: true
   });
   game.modules.get(MODULE_ID).api = {
-    AutopilotConfig, GridMap, Library, RegionList, TargetList, TurnCard, TurnRun, attacksOf, getConfig, getTargeting, isRiskyRegion, library, saveConfig, targetsFor
+    AutopilotConfig, GridMap, Library, RegionList, TagEditor, TargetList, TurnCard, TurnRun, attacksOf, getConfig, getTargeting, isRiskyRegion, library, saveConfig, targetsFor
   };
 });
 
@@ -53,6 +54,15 @@ Hooks.on("getHeaderControlsActorSheetV2", (app, controls) => {
   controls.push({
     icon: "fa-solid fa-robot", label: "Autopilot", action: "theiaAutopilot",
     onClick: () => new AutopilotConfig(app.document).render({ force: true })
+  });
+});
+
+Hooks.on("getHeaderControlsDocumentSheetV2", (app, controls) => {
+  const item = app.document;
+  if (!game.user.isGM || item?.documentName !== "Item" || !item.system.activities) return;
+  controls.push({
+    icon: "fa-solid fa-tags", label: "Autopilot tags", action: "theiaAutopilotTags",
+    onClick: () => new TagEditor(item).render({ force: true })
   });
 });
 

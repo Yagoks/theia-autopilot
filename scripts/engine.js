@@ -1,8 +1,11 @@
 // NPC Autopilot — decides and plays one turn. Each step waits for the previous one to be completely over, reactions included.
 
 import {
-  MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage,
-  isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
+  aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
+} from "./actions.js";
+import {
+  MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage, helpGiven,
+  freeLine, isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, noteHelp, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
 } from "./data.js";
 import { GridMap, cellOf, sizeOf } from "./grid-map.js";
 import { attitudeFor, strategiesOf } from "./library.js";
@@ -17,7 +20,13 @@ const ASKED_AFTER = 700;
 const LONGEST_ANSWER = 60000;
 const WAITING = "Waiting for a reaction…";
 const EPS = 1e-6;
+/** How far behind, in feet, a helper lets its side get. */
+const FOLLOW = 30;
 const HELPLESS = ["prone", "grappled", "restrained", "stunned", "paralyzed", "petrified", "unconscious", "incapacitated"];
+
+const keyOf = ({ item, activity }) => `${item.id}.${activity.id}`;
+const stepOf = ({ item, activity }) => ({ type: "attack", item: item.id, activity: activity.id });
+const isPlain = action => innerOf(action.activity).type === "attack";
 
 /** The same number all through a creature's turn, another one next round. */
 function lot(text) {
@@ -47,6 +56,9 @@ export class TurnRun {
     this.halted = false;
     this.escaped = false;
     this.disengaged = false;
+    this.used = { action: false, bonus: false };
+    this.slotSpent = false;
+    this.blocked = new Set();
     this.reactor = null;
     this.reaches = new Map();
     this.strategies = strategiesOf(td.actor).filter(s => s.steps.some(x => x.type === "attack"));
@@ -161,6 +173,36 @@ export class TurnRun {
   }
 
   /* -------------------------------------------- */
+  /*  Actions                                     */
+  /* -------------------------------------------- */
+
+  /** The action behind a step, if it is still on the sheet, has uses left and hasn't proved impossible this turn. */
+  #act(step) {
+    const action = step?.item ? findAttack(this.td.actor, step) : null;
+    return action && !this.blocked.has(keyOf(action)) && isReady(action, this) ? action : null;
+  }
+
+  /** "Any attack" becomes each attack it could be, strongest first. One that is not a plain attack takes the whole action. */
+  #expanded() {
+    let attacks = null;
+    return this.strategies.flatMap(strategy => {
+      if (!strategy.steps.some(x => x.any)) return [strategy];
+      attacks ??= taggedAs(this.td.actor, "attack").filter(a => this.#act(stepOf(a))).map(a => ({ a, power: damageOf(a) })).sort((x, y) => y.power - x.power).map(x => x.a);
+      return attacks.map(a => {
+        const whole = innerOf(a.activity).type !== "attack" || usageFor(a).needsSlot || !!a.activity.uses?.max;
+        let placed = false;
+        const steps = strategy.steps.flatMap(x => {
+          if (x.type !== "attack") return [x];
+          if (whole && placed) return [];
+          placed = true;
+          return [x.any || whole ? stepOf(a) : x];
+        });
+        return { ...strategy, steps };
+      });
+    });
+  }
+
+  /* -------------------------------------------- */
   /*  Movement left                               */
   /* -------------------------------------------- */
 
@@ -266,7 +308,7 @@ export class TurnRun {
         const step = canvas.grid.distance;
         const beside = globalThis.MidiQOL.getDistance(td.object, prey.object, { wallsBlock: false, includeCover: false }) <= step + EPS;
         const shoots = this.strategies.some(s => s.steps.some(x => {
-          const a = findAttack(td.actor, x);
+          const a = this.#act(x);
           return a && rangeOf(a.activity, td, prey) !== "fail";
         }));
         if (beside || shoots || !this.canMove || this.near.has(prey.id)) return { targets: [prey], search: null, note };
@@ -327,7 +369,7 @@ export class TurnRun {
    * @returns {{map: GridMap, node: object, target: TokenDocument, range: string}|null}
    */
   spotOn(map, cells, activity, target) {
-    const step = canvas.grid.distance, ranged = isRanged(activity);
+    const step = canvas.grid.distance, ranged = isRanged(activity) || (innerOf(activity).type !== "attack" && plainRange(activity) > step * 2);
     const entry = map.entry(target), ranges = rangesOf(activity, this.td, target);
     // A spear or a dagger is thrown only when its owner can't get next to the target.
     const reach = this.#throwReach(activity, ranges);
@@ -335,6 +377,9 @@ export class TurnRun {
       const near = cells.filter(c => map.rangeFrom(c, entry, { range: reach, longRange: 0 }) === "normal");
       if (near.length) cells = near;
     }
+    // Cones and lines are measured in a straight line, not in squares.
+    const area = areaOf(activity);
+    if (area?.fromSelf) cells = cells.filter(c => map.straight(c, entry) < area.size - 0.5);
     const normal = cells.filter(c => map.rangeFrom(c, entry, ranges) === "normal");
     if (normal.length) {
       // A shooter doesn't stop next to an enemy when it has another place to shoot from.
@@ -353,8 +398,8 @@ export class TurnRun {
 
   /** Reach of a melee weapon that can also be thrown, else null. */
   #throwReach(activity, ranges) {
-    const reach = Number(activity.range?.reach) || canvas.grid.distance;
-    return !isRanged(activity) && ranges.range > reach ? reach : null;
+    const reach = Number(innerOf(activity).range?.reach) || canvas.grid.distance;
+    return innerOf(activity).type === "attack" && !isRanged(activity) && ranges.range > reach ? reach : null;
   }
 
   /** Heights worth trying: the current one and, for a flyer, the target's. */
@@ -426,10 +471,11 @@ export class TurnRun {
       if (step.type === "retreat") continue;
       if (step.type === "move") {
         if (!this.canMove) continue;
-        const attack = findAttack(this.td.actor, steps.slice(i + 1).find(s => s.type === "attack") ?? {});
+        const attack = this.#act(steps.slice(i + 1).find(s => s.type === "attack") ?? {});
         if (!attack) continue;
         const ranges = rangesOf(attack.activity, this.td, target), reach = this.#throwReach(attack.activity, ranges);
-        if (here && map.rangeFrom(here, map.entry(target), reach ? { range: reach, longRange: 0 } : ranges) === "normal") continue;
+        const cone = areaOf(attack.activity)?.fromSelf;
+        if (here && !cone && map.rangeFrom(here, map.entry(target), reach ? { range: reach, longRange: 0 } : ranges) === "normal") continue;
         if (walked) {
           map = this.map({ elevation, start: node });
           cells = this.#leashed(map, map.reachable(left));
@@ -443,7 +489,7 @@ export class TurnRun {
         walked = true;
         continue;
       }
-      const attack = findAttack(this.td.actor, step);
+      const attack = this.#act(step);
       const range = attack && here ? map.rangeFrom(here, map.entry(target), rangesOf(attack.activity, this.td, target)) : "fail";
       if (range === "fail") misses++;
       else hits++;
@@ -454,7 +500,7 @@ export class TurnRun {
 
   /** On hex and gridless scenes it doesn't move: Midi's own range check from where it stands decides. */
   #simulateStill(steps, target) {
-    const ranges = steps.map(s => findAttack(this.td.actor, s)).filter(Boolean).map(a => rangeOf(a.activity, this.td, target));
+    const ranges = steps.map(s => this.#act(s)).filter(Boolean).map(a => rangeOf(a.activity, this.td, target));
     const hits = ranges.filter(r => r !== "fail").length;
     return { all: hits > 0 && hits === ranges.length, any: hits > 0, cost: 0, dis: ranges.includes("dis") };
   }
@@ -467,6 +513,16 @@ export class TurnRun {
   decide() {
     const flight = this.flight();
     if (flight) return { steps: [], note: null, kind: "flee", flight, target: this.adjacentEnemies()[0] ?? null, text: flight.text };
+    const help = this.nextHelp();
+    if (!help) return this.#fight();
+    if (help.cost === "action") return { steps: [], note: null, kind: "help", help, text: help.text };
+    const fight = this.#fight(), able = !["none", "hold"].includes(fight.kind);
+    return { ...fight, kind: able ? fight.kind : "help", help, text: able ? `${help.text}; then ${fight.text[0].toLowerCase()}${fight.text.slice(1)}` : help.text };
+  }
+
+  /** The turn against its enemies. */
+  #fight() {
+    if (!this.strategies.length) return { steps: [], note: null, kind: "none", text: "It has no attacks set up" };
     const { targets, search, note } = this.order();
     const base = { steps: [], note };
     if (search) return { ...base, kind: "search", target: search, text: `Looks for ${search.name}` };
@@ -477,13 +533,14 @@ export class TurnRun {
     const budget = Math.max(0, this.budget - this.standCost), maps = new Map();
     const unit = canvas.scene.grid.units;
 
+    const strategies = this.#expanded();
     let partial = null;
     for (const target of targets) {
-      for (const strategy of this.strategies) {
+      for (const strategy of strategies) {
         for (const elevation of this.#heights(target)) {
           const sim = this.#simulate(strategy.steps, target, budget, maps, elevation);
           if (!sim.any || (!sim.all && partial)) continue;
-          const names = strategy.steps.map(s => findAttack(this.td.actor, s)).filter(Boolean).map(attackLabel).join(", ");
+          const names = strategy.steps.map(s => this.#act(s)).filter(Boolean).map(attackLabel).join(", ");
           const text = `${strategy.name ? `${strategy.name}: ` : ""}${sim.cost ? `moves ${Math.round(sim.cost)} ${unit}, ` : ""}${names} → ${target.name}${strategy.steps.some(x => x.type === "retreat") ? ", steps back" : ""}${sim.dis ? " (long range)" : ""}`;
           const plan = { ...base, kind: "strategy", target, steps: strategy.steps, strategy, text: text[0].toUpperCase() + text.slice(1) };
           if (sim.all) return plan;
@@ -495,10 +552,10 @@ export class TurnRun {
     if (!this.canMove) return this.anchor ? this.#stay(base) : { ...base, kind: "none", text: "No target in reach" };
 
     for (const target of targets) {
-      for (const attack of attacksOf(this.td.actor)) {
+      for (const attack of attacksOf(this.td.actor).filter(a => this.#act(stepOf(a)))) {
         const spot = this.spotFor(attack.activity, [target], budget, maps);
         if (!spot) continue;
-        const steps = [{ type: "move" }, { type: "attack", item: attack.item.id, activity: attack.activity.id }];
+        const steps = [{ type: "move" }, stepOf(attack)];
         return { ...base, kind: "other", target, steps, text: `Nothing planned reaches: ${attackLabel(attack)} → ${target.name}` };
       }
     }
@@ -508,6 +565,12 @@ export class TurnRun {
       const map = this.map(), near = targets.find(t => this.#fromAnchor(map, anchor, t) <= this.attitude.leash + EPS);
       if (!near || anchor.kind === "ward") return this.#stay(base);
       return { ...base, kind: "dash", target: near, text: `Nobody in reach: Dash towards ${near.name}` };
+    }
+    if (this.attitude.help) {
+      // A healer doesn't run at the enemy: it keeps up with its own side.
+      const friend = alliesOf(this.td).sort((a, b) => gapBetween(this.td, a) - gapBetween(this.td, b))[0];
+      const far = friend && gapBetween(this.td, friend) > FOLLOW;
+      return { ...base, kind: far ? "follow" : "hold", target: far ? friend : null, text: far ? `Follows ${friend.name}` : "Stays with its side" };
     }
     return { ...base, kind: "dash", target: targets[0], text: `Nobody in reach: Dash towards ${targets[0].name}` };
   }
@@ -533,7 +596,7 @@ export class TurnRun {
 
   /** @returns {Promise<{ok: boolean, reason?: string}>} ok: false hands the turn back to the GM */
   async play() {
-    if (!this.strategies.length) return { ok: false, reason: "it has no attacks set up" };
+    if (!this.strategies.length && !this.attitude.help) return { ok: false, reason: "it has no attacks set up" };
     if (this.stopped) return { ok: false, reason: this.stopped };
     const hook = Hooks.on("createActiveEffect", effect => this.#onEffect(effect));
     try {
@@ -571,13 +634,37 @@ export class TurnRun {
       await this.td.actor.toggleStatusEffect("prone", { active: false });
       this.log.push({ name: "Stands up" });
     }
-    const plan = this.decide();
+    const flight = this.flight();
+    if (flight) return this.flee(flight);
+    const helped = await this.help();
+    if (helped.halt) return { ok: false, reason: helped.halt };
+    if (this.used.action) {
+      if (this.attitude.stepBack) await this.stepBack([]);
+      return this.stopped ? { ok: false, reason: this.stopped } : { ok: true };
+    }
+    let result = await this.#battle();
+    // Its attack would have caught an ally, or missed its chance: another plan, without it.
+    for (let tries = 0; tries < 3 && result.retry; tries++) result = await this.#battle();
+    if (!result.ok && helped.given && !this.stopped && !this.cancelled) result = { ok: true };
+    if (result.ok) {
+      const more = await this.help();
+      if (more.halt) return { ok: false, reason: more.halt };
+    }
+    return result;
+  }
+
+  async #battle() {
+    const plan = this.#fight();
     if (plan.note) this.log.push({ name: plan.note });
     if (plan.kind === "none") return { ok: false, reason: plan.text.toLowerCase() };
-    if (plan.kind === "flee") return this.flee(plan.flight);
     if (plan.kind === "hold") {
       this.log.push({ name: plan.text });
       return { ok: true };
+    }
+    if (plan.kind === "follow") {
+      this.log.push({ name: plan.text });
+      await this.runTowards(plan.target);
+      return this.stopped ? { ok: false, reason: this.stopped } : { ok: true };
     }
     if (plan.kind === "return") return this.goBack(plan.text);
     if (plan.kind === "search") return this.search(plan.target);
@@ -587,13 +674,14 @@ export class TurnRun {
 
     this.steps = plan.steps;
     const attacks = plan.steps.filter(s => s.type === "attack").length;
+    const blockedBefore = this.blocked.size;
     let made = 0, tried = 0, moved = false;
     for (const [index, step] of plan.steps.entries()) {
       const halt = await this.#gate();
       if (halt) return { ok: false, reason: halt };
       if (step.type === "move") {
         const next = plan.steps.slice(index + 1).find(s => s.type === "attack");
-        const attack = next && findAttack(this.td.actor, next);
+        const attack = next && this.#act(next);
         moved = true;
         if (attack && this.canMove) await this.approach(attack.activity);
         continue;
@@ -603,8 +691,11 @@ export class TurnRun {
         continue;
       }
       tried++;
-      let attack = findAttack(this.td.actor, step);
-      if (!attack) return { ok: false, reason: "an attack in its strategy no longer exists on the sheet" };
+      let attack = this.#act(step);
+      if (!attack) {
+        this.log.push({ name: "An attack of its strategy can't be used now" });
+        continue;
+      }
 
       // A shooter with an enemy next to it: melee if it has one, else Disengage or walk out, else shoot anyway.
       let target = null;
@@ -631,18 +722,29 @@ export class TurnRun {
         continue;
       }
       this.target = target;
+      const aimed = isPlain(attack) ? { targets: [target], shape: null } : aim(this.td, attack.activity, target, foesOf(this.td, this.scope));
+      if (!aimed) {
+        this.blocked.add(keyOf(attack));
+        this.log.push({ name: `${name}: no clean shot` });
+        continue;
+      }
       this.onStatus(`Attack ${tried} of ${attacks}: ${name} → ${target.name}`);
       const started = Date.now();
-      const workflow = await this.attack(attack.activity, target);
+      const workflow = await this.use(attack, aimed.targets, aimed.shape);
+      const caught = aimed.shape && workflow?.targets?.size ? [...workflow.targets].map(t => t.document ?? t) : aimed.targets;
       if (!workflow || workflow.aborted) return { ok: false, reason: `${name} did not finish` };
       made++;
-      this.log.push({ name, target: target.name, result: workflow.hitTargets?.size ? "hit" : "miss" });
+      const failed = workflow.failedSaves?.size ?? 0;
+      this.log.push({
+        name, target: caught.map(t => t.name).join(", "),
+        result: isPlain(attack) ? (workflow.hitTargets?.size ? "hit" : "miss") : workflow.saves ? `${failed} of ${caught.length} failed the save` : "used"
+      });
       this.onStatus(null);
       await this.settle(Date.now() - started);
     }
     const halt = await this.#gate();
     if (halt) return { ok: false, reason: halt };
-    return made ? { ok: true } : { ok: false, reason: "no target in reach" };
+    return made ? { ok: true } : { ok: false, reason: "no target in reach", retry: this.blocked.size > blockedBefore };
   }
 
   /** Targets still worth attacking. When all are gone, the attitude chooses again. */
@@ -722,7 +824,7 @@ export class TurnRun {
       this.escaped = true;
       await this.disengage("bonus action");
     }
-    const shots = steps.map(s => findAttack(this.td.actor, s)).filter(a => a && isRanged(a.activity));
+    const shots = steps.map(s => this.#act(s)).filter(a => a && isRanged(a.activity));
     const targets = this.#standing();
     const inRange = (node, map) => !shots.length || targets.some(t => shots.every(a => map.rangeFrom(node, map.entry(t), rangesOf(a.activity, this.td, t)) === "normal"));
     const spot = this.#farthest(this.budget, this.disengaged, inRange);
@@ -878,14 +980,127 @@ export class TurnRun {
     return moved;
   }
 
-  /** The options apply to this attack only: world settings and the GM's own attacks are untouched. */
-  attack(activity, target) {
-    return globalThis.MidiQOL.completeActivityUse(activity, {
+  /** The options apply to this action only: world settings and the GM's own rolls are untouched. */
+  async use(action, targets, shape = null) {
+    const { needsSlot, ...usage } = usageFor(action);
+    const workflow = await withArea(shape, () => globalThis.MidiQOL.completeActivityUse(action.activity, {
+      ...usage,
       midiOptions: {
-        targetUuids: [target.uuid],
-        ignoreUserTargets: true,
+        // With an area on the map, Midi looks for who is inside by itself.
+        ...(shape ? {} : { targetUuids: targets.map(t => t.uuid) }),
+        ignoreUserTargets: !shape,
         workflowOptions: { autoRollAttack: true, autoFastAttack: true, autoRollDamage: "onHit", fastForwardDamage: true }
       }
-    }, { configure: false }, {});
+    }, { configure: false }, {}));
+    if (workflow && !workflow.aborted) {
+      this.used[costOf(action)] = true;
+      this.slotSpent ||= needsSlot;
+    }
+    return workflow;
+  }
+
+  /* -------------------------------------------- */
+  /*  Helping                                     */
+  /* -------------------------------------------- */
+
+  /**
+   * The best help it can give now, following the order of its attitude: heal whoever is badly hurt, protect, or give what
+   * somebody still lacks. Null when there is nothing worth doing.
+   * @returns {{action: object, targets: TokenDocument[], spot: object|null, cost: string, text: string}|null}
+   */
+  nextHelp() {
+    const tags = (this.attitude.help || "").split(" ").filter(Boolean);
+    if (!tags.length || this.raging) return null;
+    const maps = new Map(), foes = targetsFor(this.td).map(t => t.token);
+    for (const tag of tags) {
+      const ready = taggedAs(this.td.actor, tag).filter(a => !this.used[costOf(a)] && !this.blocked.has(keyOf(a)) && isReady(a, this))
+        // A bonus action first: it leaves the action free to attack.
+        .sort((a, b) => (costOf(a) === "bonus" ? 0 : 1) - (costOf(b) === "bonus" ? 0 : 1));
+      const heals = ready.filter(a => innerOf(a.activity).type === "heal"), others = ready.filter(a => innerOf(a.activity).type !== "heal");
+      const found = this.#heal(heals, maps) ?? (foes.length ? this.#support(others, foes, maps) : null);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  static #share(t) {
+    const { value, max } = t.actor.system.attributes.hp ?? {};
+    return max ? value / max : 1;
+  }
+
+  #heal(actions, maps) {
+    if (!actions.length) return null;
+    const hurt = friendsOf(this.td, { downed: this.attitude.raise }).filter(t => TurnRun.#share(t) <= this.attitude.healAt / 100)
+      .sort((a, b) => TurnRun.#share(a) - TurnRun.#share(b));
+    for (const patient of hurt) {
+      for (const action of actions) {
+        if (whoFor(action) === "self" && patient !== this.td) continue;
+        const help = this.#offerTo(action, [patient], maps);
+        if (help) return help;
+      }
+    }
+    return null;
+  }
+
+  #support(actions, foes, maps) {
+    for (const action of actions) {
+      const who = whoFor(action), known = marksOf(action).length > 0, given = known ? [] : helpGiven(this.td, keyOf(action));
+      const pool = who === "self" ? [this.td] : who === "enemies" ? foes : friendsOf(this.td);
+      const lacking = pool.filter(t => !given.includes(t.id) && !alreadyHas(action, t));
+      // Protection goes first to whoever is in more trouble.
+      if (action.tag === "defense") lacking.sort((a, b) => TurnRun.#share(a) - TurnRun.#share(b));
+      const help = lacking.length ? this.#offerTo(action, lacking, maps) : null;
+      if (help) return help;
+    }
+    return null;
+  }
+
+  /** Who of these gets it, and where to stand. The first one decides; an action for several takes others in range too. */
+  #offerTo(action, wanted, maps) {
+    const { td } = this, inner = innerOf(action.activity), range = plainRange(action.activity), label = attackLabel(action);
+    const area = !!inner.target?.template?.type, count = Number(inner.target?.affects?.count) || 1;
+    for (const first of wanted) {
+      let spot = null;
+      if (first !== td && !(gapBetween(td, first) <= range + 0.01 && freeLine(td, first))) {
+        if (!this.mobile) continue;
+        const { map, cells } = this.#cells(maps, td._source.elevation, Math.max(0, this.budget - this.standCost));
+        const node = cells.find(c => map.rangeFrom(c, map.entry(first), { range, longRange: 0 }) === "normal");
+        if (!node) continue;
+        spot = { map, node };
+      }
+      const near = t => t === td || t === first || (spot ? spot.map.distance(spot.node, spot.map.entry(t)) : gapBetween(td, t)) <= range + 0.01;
+      // An area is aimed again from where it ends up; walking first would change it.
+      if (area && spot) continue;
+      const aimed = area ? aim(td, action.activity, first, wanted, whoFor(action) === "enemies") : { targets: [first, ...wanted.filter(t => t !== first && near(t))].slice(0, count), shape: null };
+      if (!aimed) continue;
+      const { targets, shape } = aimed;
+      const walk = spot && spot.map.costOf(spot.node) ? `Moves ${Math.round(spot.map.costOf(spot.node))} ${canvas.scene.grid.units}, ` : "";
+      return { action, targets, shape, spot, cost: costOf(action), text: `${walk}${label} → ${targets.map(t => (t === td ? "itself" : t.name)).join(", ")}` };
+    }
+    return null;
+  }
+
+  /** Gives all the help this moment allows. @returns {Promise<{given: number, halt: string|null}>} */
+  async help() {
+    let given = 0;
+    for (let i = 0; i < 2; i++) {
+      const halt = await this.#gate();
+      if (halt) return { given, halt };
+      const help = this.nextHelp();
+      if (!help) break;
+      const { action, targets, shape, spot } = help, name = attackLabel(action);
+      if (spot) await this.walk(spot.map, spot.node);
+      if (this.stopped) return { given, halt: this.stopped };
+      this.onStatus(help.text);
+      const before = targets.map(t => t.actor.system.attributes.hp?.value ?? 0), started = Date.now();
+      const workflow = await this.use(action, targets, shape);
+      if (!workflow || workflow.aborted) return { given, halt: `${name} did not finish` };
+      given++;
+      await this.settle(Date.now() - started);
+      const healed = targets.reduce((sum, t, n) => sum + Math.max(0, (t.actor.system.attributes.hp?.value ?? 0) - before[n]), 0);
+      this.log.push({ name, target: targets.map(t => (t === this.td ? "itself" : t.name)).join(", "), result: healed ? `healed ${healed}` : "used" });
+      if (!marksOf(action).length && innerOf(action.activity).type !== "heal") await noteHelp(this.td, keyOf(action), targets.map(t => t.id));
+    }
+    return { given, halt: null };
   }
 }

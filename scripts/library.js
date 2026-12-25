@@ -10,7 +10,8 @@ export const ROLES = {
 
 /** Steps that are not attacks. */
 export const MOVES = { move: "Move", retreat: "Step back" };
-export const stepLabel = x => MOVES[x.type] ?? ROLES[x.role];
+export const ANY = "Any attack";
+export const stepLabel = x => MOVES[x.type] ?? (x.any || x.role === "any" ? ANY : ROLES[x.role]);
 
 /** What an attitude can choose from. */
 export const ORDERS = {
@@ -36,6 +37,15 @@ export const ANCHORS = {
 };
 const DEFAULT_LEASH = 30;
 
+/** Which tagged actions it uses for its side before attacking, in order. */
+export const HELPS = {
+  "": "Nobody: only attacks",
+  defense: "With its Defense actions",
+  utility: "With its Utility actions",
+  "defense utility": "Defense first, then Utility",
+  "utility defense": "Utility first, then Defense"
+};
+
 /** Share of its hit points, in %, at which a Coward gives up the fight. */
 export const RETREAT_AT = 50;
 
@@ -58,9 +68,11 @@ const BUILT_IN = {
   sentry: { name: "Sentry", order: "nearest", anchor: "post", leash: 30, watch: true },
   territorial: { name: "Territorial", order: "nearest", anchor: "post", leash: 60 },
   zombie: { name: "Zombie", order: "stick" },
-  random: { name: "Random", order: "random" }
+  random: { name: "Random", order: "random" },
+  healer: { name: "Healer", order: "nearest", help: "defense", avoid: true, stepBack: true },
+  support: { name: "Support", order: "nearest", help: "utility defense" }
 };
-const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false };
+const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false };
 
 const text = v => (typeof v === "string" ? v.slice(0, 80) : "");
 const clone = foundry.utils.deepClone;
@@ -91,6 +103,8 @@ export const attitudeHint = a => [
   `${ORDERS[a.order]}.`,
   a.finish && "Also attacks listed characters at 0 HP.",
   a.avoid && "Never provokes opportunity attacks.",
+  a.help && `Helps its side ${HELPS[a.help].replace(/^With/, "with").replace(/^(Defense|Utility) first/, "with $1 actions first")}, before attacking.`,
+  a.help?.includes("defense") && `Heals at ${a.healAt}% HP or less${a.raise ? ", even at 0" : ""}.`,
   a.stepBack && "Steps back after attacking.",
   a.anchor && `${ANCHORS[a.anchor]}: up to ${a.leash} ft.`,
   a.anchor && a.watch && "Ignores enemies outside that area.",
@@ -103,7 +117,8 @@ const percent = v => Math.clamp(Math.floor(Number(v)) || 0, 0, 99);
 const cleanAttitude = a => ({
   name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid, stepBack: !!a.stepBack,
   retreat: percent(a.retreat), rage: percent(a.rage),
-  anchor: Object.hasOwn(ANCHORS, a.anchor ?? "") ? a.anchor ?? "" : "", leash: Math.max(0, Math.floor(Number(a.leash)) || DEFAULT_LEASH), watch: !!a.watch
+  anchor: Object.hasOwn(ANCHORS, a.anchor ?? "") ? a.anchor ?? "" : "", leash: Math.max(0, Math.floor(Number(a.leash)) || DEFAULT_LEASH), watch: !!a.watch,
+  help: Object.hasOwn(HELPS, a.help ?? "") ? a.help ?? "" : "", healAt: percent(a.healAt) || 50, raise: !!a.raise
 });
 
 export async function saveAttitude(id, attitude) {
@@ -167,7 +182,7 @@ const reference = ({ item, activity }) => ({ item: item.id, activity: activity.i
 /** One attack per item, in sheet order. An attack that can be thrown counts as ranged when nothing else is. */
 function byKind(actor) {
   const seen = new Set();
-  const attacks = attacksOf(actor).filter(a => !seen.has(a.item.id) && seen.add(a.item.id));
+  const attacks = attacksOf(actor).filter(a => isRanged(a.activity) || isMelee(a.activity)).filter(a => !seen.has(a.item.id) && seen.add(a.item.id));
   const melee = attacks.filter(a => isMelee(a.activity));
   let ranged = attacks.filter(a => isRanged(a.activity));
   if (!ranged.length) ranged = melee.filter(a => Number(a.item.system.range?.value) > canvas.grid.distance * 2);
@@ -195,7 +210,7 @@ export function describeRoles(actor, roles, wanted) {
 /** A preset's strategies with real attacks in place of roles. One that needs a role with no attack is left out. */
 export const linkRoles = (strategies, roles) => strategies.map(s => ({
   name: s.name,
-  steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : roles[x.role] ? { type: "attack", ...roles[x.role] } : null))
+  steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : x.role === "any" ? { type: "attack", any: true } : roles[x.role] ? { type: "attack", ...roles[x.role] } : null))
 })).filter(s => !s.steps.includes(null));
 
 /** The strategies a creature really plays. */
@@ -215,11 +230,13 @@ export async function applyPreset(actor, id, { enable = false } = {}) {
 
 /** Strategies read from the Multiattack text. @returns {Promise<{strategies: object[], read: boolean, notes: string[]}>} */
 export async function suggest(actor) {
-  const base = baseActor(actor), attacks = attacksOf(base), seen = new Set();
+  const base = baseActor(actor), all = attacksOf(base), attacks = all.filter(a => a.activity.type === "attack"), seen = new Set();
   const thrown = a => !isRanged(a.activity) && Number(a.item.system.range?.value) > (Number(a.activity.range?.reach) || 5);
   const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", thrown: thrown(a), id: a.item.id }))
     .filter(a => !seen.has(a.id + a.kind) && seen.add(a.id + a.kind));
   const { strategies, ...rest } = readMultiattack(await multiattackOf(base), list);
+  // Nothing but spells or features: whichever fits best each turn.
+  if (!strategies.length && all.length) return { ...rest, strategies: [{ name: "", steps: [{ type: "move" }, { type: "attack", any: true }] }] };
   return {
     ...rest,
     strategies: strategies.map(s => ({
@@ -250,7 +267,7 @@ export function toPreset(actor, strategies) {
   const names = new Map(), roles = {}, count = { melee: 0, ranged: 0 };
   for (const step of strategies.flatMap(s => s.steps)) {
     const key = `${step.item}.${step.activity}`;
-    if (step.type !== "attack" || names.has(key)) continue;
+    if (step.type !== "attack" || step.any || names.has(key)) continue;
     const attack = findAttack(baseActor(actor), step);
     if (!attack) return null;
     const kind = isRanged(attack.activity) ? "ranged" : "melee";
@@ -262,7 +279,7 @@ export function toPreset(actor, strategies) {
   return {
     roles,
     strategies: strategies.map(s => ({
-      name: s.name, steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : { type: "attack", role: names.get(`${x.item}.${x.activity}`) }))
+      name: s.name, steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : { type: "attack", role: x.any ? "any" : names.get(`${x.item}.${x.activity}`) }))
     }))
   };
 }
@@ -288,7 +305,7 @@ export function parseLibrary(json) {
     const strategies = p.strategies.map(s => ({
       name: text(s?.name),
       steps: (Array.isArray(s?.steps) ? s.steps : []).flatMap(x =>
-        (MOVES[x?.type] ? [{ type: x.type }] : x?.type === "attack" && Object.hasOwn(ROLES, x.role) ? [{ type: "attack", role: x.role }] : []))
+        (MOVES[x?.type] ? [{ type: x.type }] : x?.type === "attack" && (x.role === "any" || Object.hasOwn(ROLES, x.role)) ? [{ type: "attack", role: x.role }] : []))
     }));
     out.presets[id] = { name: text(p.name) || "Unnamed preset", strategies };
   }
