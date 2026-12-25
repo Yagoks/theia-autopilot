@@ -7,7 +7,7 @@ import { GridMap, isRiskyRegion } from "./grid-map.js";
 import * as library from "./library.js";
 import { Library } from "./library-app.js";
 import { RegionList } from "./region-list.js";
-import { TagEditor } from "./tag-editor.js";
+import { TagEditor, markSheet } from "./tag-editor.js";
 import { TargetList } from "./target-list.js";
 import { TurnCard } from "./turn-card.js";
 import { watchGambit } from "./waits.js";
@@ -64,6 +64,11 @@ Hooks.on("getHeaderControlsDocumentSheetV2", (app, controls) => {
     icon: "fa-solid fa-tags", label: "Autopilot tags", action: "theiaAutopilotTags",
     onClick: () => new TagEditor(item).render({ force: true })
   });
+});
+
+Hooks.on("renderNPCActorSheet", (app, element) => {
+  const actor = app.actor ?? app.document;
+  if (game.user.isGM && !blockedReason(actor)) markSheet(actor, element instanceof HTMLElement ? element : element[0]);
 });
 
 Hooks.on("renderActorDirectory", (app, element) => {

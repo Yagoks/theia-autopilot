@@ -2,10 +2,9 @@
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig } from "./data.js";
 import {
-  ANCHORS, ANY, EXAMPLES, HELPS, ORDERS, RETREAT_AT, ROLES, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
+  ANCHORS, ANY, EXAMPLES, HELPS, ORDERS, RETREAT_AT, ROLES, SPECIAL, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
   parseLibrary, presetOf, presets, resetAttitude, rolesIn, saveAttitude, savePreset, stepLabel, suggest, suggestRoles, usersOf
 } from "./library.js";
-import { saveTags, suggestTags } from "./actions.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
@@ -157,7 +156,7 @@ export class PresetEditor extends Base {
     }
   }
 
-  attacks = Object.entries({ ...ROLES, any: ANY }).map(([role, label]) => ({ value: role, label, step: { role } }));
+  attacks = Object.entries({ ...ROLES, any: ANY, special: SPECIAL }).map(([role, label]) => ({ value: role, label, step: { role } }));
 
   html() {
     const used = this.preset.id ? usersOf(this.preset.id).length : 0;
@@ -206,8 +205,8 @@ export class AttitudeEditor extends Base {
       <label class="row"><input type="checkbox" name="finish" ${finish ? "checked" : ""}> Also attacks listed characters at 0 HP</label>
       <label class="row"><input type="checkbox" name="avoid" ${avoid ? "checked" : ""}> Never provokes opportunity attacks</label>
       <label class="row"><input type="checkbox" name="stepBack" ${stepBack ? "checked" : ""}> Steps back after attacking</label>
-      <h4>Its side</h4>
-      <label class="row">Helps <select name="help">${Object.entries(HELPS).map(([k, label]) => `<option value="${k}" ${k === (help ?? "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <h4>Before attacking</h4>
+      <label class="row">Uses <select name="help">${Object.entries(HELPS).map(([k, label]) => `<option value="${k}" ${k === (help ?? "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row">Heals whoever is at <input type="number" name="healAt" value="${healAt ?? 50}" min="1" max="99" step="1"> % HP or less</label>
       <label class="row"><input type="checkbox" name="raise" ${raise ? "checked" : ""}> Also lifts allies at 0 HP</label>
       <h4>Where it stays</h4>
@@ -230,7 +229,6 @@ export class ApplyPreset extends Base {
     super({ window: { title: id ? `Apply: ${presetOf(id).name}` : "Set up from Multiattack" } });
     this.presetId = id;
     this.enable = true;
-    this.tag = true;
     this.search = "";
     const selected = canvas.tokens.controlled.map(t => baseActor(t.actor)?.id);
     this.chosen = new Set(selected.filter(x => this.candidates.some(a => a.id === x)));
@@ -246,10 +244,7 @@ export class ApplyPreset extends Base {
         const actors = this.candidates.filter(a => this.chosen.has(a.id));
         for (const actor of actors) {
           if (this.presetId) await applyPreset(actor, this.presetId, { enable: this.enable });
-          else {
-            if (this.tag) await saveTags(actor, suggestTags(actor));
-            await applySuggestion(actor, (await suggest(actor)).strategies, { enable: this.enable });
-          }
+          else await applySuggestion(actor, (await suggest(actor)).strategies, { enable: this.enable });
         }
         ui.notifications.info(`${this.presetId ? "Preset applied" : "Strategies given"} to ${plural(actors.length, "creature")}.`);
         await this.close();
@@ -259,7 +254,7 @@ export class ApplyPreset extends Base {
   };
 
   get candidates() {
-    return game.actors.filter(a => !blockedReason(a) && !getConfig(a).never && (attacksOf(a).length || (!this.presetId && Object.keys(suggestTags(a)).length))).sort((a, b) => a.name.localeCompare(b.name));
+    return game.actors.filter(a => !blockedReason(a) && !getConfig(a).never && attacksOf(a).length).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** What this creature would get, in one line, and whether it needs a look. */
@@ -289,7 +284,6 @@ export class ApplyPreset extends Base {
       <label class="row">Search <input type="search" name="search" value="${esc(this.search)}"></label>
       <ul class="steps entries pick">${rows || `<li class="empty">No creature here can use it.</li>`}</ul>
       <label class="row"><input type="checkbox" name="enable" ${this.enable ? "checked" : ""}> Also turn on "Ask to autoplay on its turn"</label>
-      ${preset ? "" : `<label class="row"><input type="checkbox" name="tag" ${this.tag ? "checked" : ""}> Also tag its other actions, features and spells</label>`}
       <footer><button type="button" data-action="apply" ${this.chosen.size ? "" : "disabled"}><i class="fa-solid fa-check"></i> Apply to <span class="count">${this.chosen.size}</span></button></footer>`;
   }
 
@@ -299,7 +293,6 @@ export class ApplyPreset extends Base {
       for (const li of root.querySelectorAll(".pick [data-id]")) li.hidden = !li.dataset.name.includes(this.search.toLowerCase());
     };
     root.querySelector("[name=search]")?.addEventListener("input", ev => { this.search = ev.target.value; filter(); });
-    root.querySelector("[name=tag]")?.addEventListener("change", ev => { this.tag = ev.target.checked; });
     root.querySelector("[name=enable]")?.addEventListener("change", ev => { this.enable = ev.target.checked; });
     for (const li of root.querySelectorAll(".pick [data-id]")) {
       li.querySelector("input").addEventListener("change", ev => {

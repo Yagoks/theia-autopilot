@@ -1,13 +1,13 @@
 // NPC Autopilot — the window on the creature's sheet: on/off, attitude, and a preset or strategies of its own.
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig, multiattackOf, saveConfig } from "./data.js";
-import { ANY, ROLES, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestRoles, toPreset } from "./library.js";
-import { TAGS, actionsOf } from "./actions.js";
+import { ANY, ROLES, SPECIAL, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestRoles, toPreset } from "./library.js";
+import { TAGS, actionsOf, isFree } from "./actions.js";
 import { TagEditor } from "./tag-editor.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
 
 const esc = s => foundry.utils.escapeHTML(String(s));
-const valueOf = step => (step.any ? "any" : `${step.item}.${step.activity}`);
+const valueOf = step => (step.any ? (step.any === "special" ? "special" : "any") : `${step.item}.${step.activity}`);
 
 export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
   constructor(actor) {
@@ -62,8 +62,9 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
   };
 
   get attacks() {
-    const any = { value: "any", label: ANY, step: { any: true } };
-    return this.linkable.concat(attacksOf(this.actor).length > 1 ? any : []);
+    const all = attacksOf(this.actor);
+    return this.linkable.concat(all.length > 1 ? { value: "any", label: ANY, step: { any: true } } : [],
+      all.some(a => !isFree(a)) ? { value: "special", label: SPECIAL, step: { any: "special" } } : []);
   }
 
   get linkable() {
@@ -84,8 +85,8 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
       return div;
     }
     const counts = Object.entries(TAGS).map(([k, t]) => `${actions.filter(a => a.tag === k).length} ${t.label}`).join(", ");
-    const tags = `<h4>Actions</h4><p class="note">Tagged: ${counts}. Tags say what each action, feature or spell is for.</p>
-      <button type="button" data-action="tags"><i class="fa-solid fa-tags"></i> Tag its actions…</button>`;
+    const tags = `<h4>Actions</h4><p class="note">${counts}. Each action, feature and spell is tagged by what it does: damage is Attack, hindering an enemy is Control, helping its own side is Utility.</p>
+      <button type="button" data-action="tags"><i class="fa-solid fa-tags"></i> See the tags…</button>`;
     const preset = presetOf(config.preset);
     div.innerHTML = `
       <label class="row"><input type="checkbox" name="enabled" ${config.enabled ? "checked" : ""} ${config.never ? "disabled" : ""}> Ask to autoplay on its turn</label>
@@ -95,7 +96,7 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
       <p class="note">${esc(attitudeHint(attitudeOf(config.attitude)))}</p>
       ${tags}
       <h4>Strategies</h4>
-      ${attacks.length ? "" : `<p class="warn">Nothing is tagged Attack yet.</p>`}
+      ${attacks.length ? "" : `<p class="warn">Nothing on this sheet deals damage: it can only use Control and Utility.</p>`}
       <label class="row">Use <select name="preset"><option value="">Its own strategies</option>${presets().map(p =>
         `<option value="${p.id}" ${p.id === config.preset ? "selected" : ""}>Preset: ${esc(p.name)}</option>`).join("")}</select></label>
       ${multi ? `<p class="note"><b>Multiattack:</b> ${esc(multi)}</p>` : ""}

@@ -1,6 +1,7 @@
 // NPC Autopilot — the world's library: presets made of roles, and attitudes.
 
 import { MODULE_ID, attackLabel, attacksOf, baseActor, findAttack, getConfig, getTargeting, isMelee, isRanged, multiattackOf, saveConfig } from "./data.js";
+import { isFree } from "./actions.js";
 import { readMultiattack } from "./multiattack.js";
 
 export const ROLES = {
@@ -11,7 +12,8 @@ export const ROLES = {
 /** Steps that are not attacks. */
 export const MOVES = { move: "Move", retreat: "Step back" };
 export const ANY = "Any attack";
-export const stepLabel = x => MOVES[x.type] ?? (x.any || x.role === "any" ? ANY : ROLES[x.role]);
+export const SPECIAL = "Special attack";
+export const stepLabel = x => MOVES[x.type] ?? (x.any === "special" || x.role === "special" ? SPECIAL : x.any || x.role === "any" ? ANY : ROLES[x.role]);
 
 /** What an attitude can choose from. */
 export const ORDERS = {
@@ -37,14 +39,18 @@ export const ANCHORS = {
 };
 const DEFAULT_LEASH = 30;
 
-/** Which tagged actions it uses for its side before attacking, in order. */
+/** Which tagged actions it uses before attacking, in order. */
 export const HELPS = {
-  "": "Nobody: only attacks",
-  defense: "With its Defense actions",
-  utility: "With its Utility actions",
-  "defense utility": "Defense first, then Utility",
-  "utility defense": "Utility first, then Defense"
+  "": "Nothing: only attacks",
+  "heal buff": "Heals, then other Utility",
+  "buff heal": "Other Utility, then heals",
+  heal: "Only heals",
+  control: "Control",
+  "control heal buff": "Control, then heals, then other Utility",
+  "heal control buff": "Heals, then Control, then other Utility"
 };
+/** How these were written before 0.8. */
+const OLD_HELPS = { defense: "heal buff", utility: "buff heal", "defense utility": "heal buff", "utility defense": "buff heal" };
 
 /** Share of its hit points, in %, at which a Coward gives up the fight. */
 export const RETREAT_AT = 50;
@@ -69,8 +75,9 @@ const BUILT_IN = {
   territorial: { name: "Territorial", order: "nearest", anchor: "post", leash: 60 },
   zombie: { name: "Zombie", order: "stick" },
   random: { name: "Random", order: "random" },
-  healer: { name: "Healer", order: "nearest", help: "defense", avoid: true, stepBack: true },
-  support: { name: "Support", order: "nearest", help: "utility defense" }
+  healer: { name: "Healer", order: "nearest", help: "heal buff", avoid: true, stepBack: true },
+  support: { name: "Support", order: "nearest", help: "buff heal" },
+  controller: { name: "Controller", order: "nearest", help: "control", avoid: true }
 };
 const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false };
 
@@ -93,7 +100,10 @@ export function attitudes() {
   const saved = read("attitudes"), out = {};
   for (const [id, a] of Object.entries(BUILT_IN)) out[id] = { ...PLAIN, ...a, ...saved[id], builtIn: true, edited: id in saved };
   for (const [id, a] of Object.entries(saved)) out[id] ??= { ...PLAIN, ...a, builtIn: false, edited: true };
-  for (const a of Object.values(out)) if (!ORDERS[a.order]) a.order = "nearest";
+  for (const a of Object.values(out)) {
+    if (!ORDERS[a.order]) a.order = "nearest";
+    a.help = OLD_HELPS[a.help] ?? a.help;
+  }
   return out;
 }
 
@@ -103,8 +113,8 @@ export const attitudeHint = a => [
   `${ORDERS[a.order]}.`,
   a.finish && "Also attacks listed characters at 0 HP.",
   a.avoid && "Never provokes opportunity attacks.",
-  a.help && `Helps its side ${HELPS[a.help].replace(/^With/, "with").replace(/^(Defense|Utility) first/, "with $1 actions first")}, before attacking.`,
-  a.help?.includes("defense") && `Heals at ${a.healAt}% HP or less${a.raise ? ", even at 0" : ""}.`,
+  a.help && `Before attacking: ${HELPS[a.help][0].toLowerCase()}${HELPS[a.help].slice(1)}.`,
+  a.help?.includes("heal") && `Heals at ${a.healAt}% HP or less${a.raise ? ", even at 0" : ""}.`,
   a.stepBack && "Steps back after attacking.",
   a.anchor && `${ANCHORS[a.anchor]}: up to ${a.leash} ft.`,
   a.anchor && a.watch && "Ignores enemies outside that area.",
@@ -210,7 +220,7 @@ export function describeRoles(actor, roles, wanted) {
 /** A preset's strategies with real attacks in place of roles. One that needs a role with no attack is left out. */
 export const linkRoles = (strategies, roles) => strategies.map(s => ({
   name: s.name,
-  steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : x.role === "any" ? { type: "attack", any: true } : roles[x.role] ? { type: "attack", ...roles[x.role] } : null))
+  steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : ["any", "special"].includes(x.role) ? { type: "attack", any: x.role === "any" || x.role } : roles[x.role] ? { type: "attack", ...roles[x.role] } : null))
 })).filter(s => !s.steps.includes(null));
 
 /** The strategies a creature really plays. */
@@ -230,18 +240,20 @@ export async function applyPreset(actor, id, { enable = false } = {}) {
 
 /** Strategies read from the Multiattack text. @returns {Promise<{strategies: object[], read: boolean, notes: string[]}>} */
 export async function suggest(actor) {
-  const base = baseActor(actor), all = attacksOf(base), attacks = all.filter(a => a.activity.type === "attack"), seen = new Set();
+  const base = baseActor(actor), all = attacksOf(base), attacks = all.filter(a => a.activity.type === "attack" && isFree(a)), seen = new Set();
   const thrown = a => !isRanged(a.activity) && Number(a.item.system.range?.value) > (Number(a.activity.range?.reach) || 5);
   const list = attacks.map(a => ({ key: `${a.item.id}.${a.activity.id}`, name: a.item.name, kind: isRanged(a.activity) ? "ranged" : "melee", thrown: thrown(a), id: a.item.id }))
     .filter(a => !seen.has(a.id + a.kind) && seen.add(a.id + a.kind));
   const { strategies, ...rest } = readMultiattack(await multiattackOf(base), list);
   // Nothing but spells or features: whichever fits best each turn.
   if (!strategies.length && all.length) return { ...rest, strategies: [{ name: "", steps: [{ type: "move" }, { type: "attack", any: true }] }] };
+  // Breaths, spells and the like come first, while they last.
+  const special = strategies.length && all.some(a => !isFree(a)) ? [{ name: "Special", steps: [{ type: "move" }, { type: "attack", any: "special" }] }] : [];
   return {
     ...rest,
-    strategies: strategies.map(s => ({
+    strategies: special.concat(strategies.map(s => ({
       name: s.name, steps: s.steps.map(x => (x.type === "attack" ? { type: "attack", item: x.key.split(".")[0], activity: x.key.split(".")[1] } : x))
-    }))
+    })))
   };
 }
 
@@ -279,7 +291,7 @@ export function toPreset(actor, strategies) {
   return {
     roles,
     strategies: strategies.map(s => ({
-      name: s.name, steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : { type: "attack", role: x.any ? "any" : names.get(`${x.item}.${x.activity}`) }))
+      name: s.name, steps: s.steps.map(x => (x.type !== "attack" ? { type: x.type } : { type: "attack", role: x.any ? (x.any === "special" ? "special" : "any") : names.get(`${x.item}.${x.activity}`) }))
     }))
   };
 }
@@ -305,7 +317,7 @@ export function parseLibrary(json) {
     const strategies = p.strategies.map(s => ({
       name: text(s?.name),
       steps: (Array.isArray(s?.steps) ? s.steps : []).flatMap(x =>
-        (MOVES[x?.type] ? [{ type: x.type }] : x?.type === "attack" && (x.role === "any" || Object.hasOwn(ROLES, x.role)) ? [{ type: "attack", role: x.role }] : []))
+        (MOVES[x?.type] ? [{ type: x.type }] : x?.type === "attack" && (["any", "special"].includes(x.role) || Object.hasOwn(ROLES, x.role)) ? [{ type: "attack", role: x.role }] : []))
     }));
     out.presets[id] = { name: text(p.name) || "Unnamed preset", strategies };
   }

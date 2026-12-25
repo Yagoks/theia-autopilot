@@ -1,7 +1,7 @@
 // NPC Autopilot — decides and plays one turn. Each step waits for the previous one to be completely over, reactions included.
 
 import {
-  aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
+  aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isFree, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
 } from "./actions.js";
 import {
   MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage, helpGiven,
@@ -187,9 +187,10 @@ export class TurnRun {
     let attacks = null;
     return this.strategies.flatMap(strategy => {
       if (!strategy.steps.some(x => x.any)) return [strategy];
+      const special = strategy.steps.some(x => x.any === "special");
       attacks ??= taggedAs(this.td.actor, "attack").filter(a => this.#act(stepOf(a))).map(a => ({ a, power: damageOf(a) })).sort((x, y) => y.power - x.power).map(x => x.a);
-      return attacks.map(a => {
-        const whole = innerOf(a.activity).type !== "attack" || usageFor(a).needsSlot || !!a.activity.uses?.max;
+      return attacks.filter(a => !special || !isFree(a)).map(a => {
+        const whole = !isFree(a);
         let placed = false;
         const steps = strategy.steps.flatMap(x => {
           if (x.type !== "attack") return [x];
@@ -552,7 +553,7 @@ export class TurnRun {
     if (!this.canMove) return this.anchor ? this.#stay(base) : { ...base, kind: "none", text: "No target in reach" };
 
     for (const target of targets) {
-      for (const attack of attacksOf(this.td.actor).filter(a => this.#act(stepOf(a)))) {
+      for (const attack of attacksOf(this.td.actor).filter(a => isFree(a) && this.#act(stepOf(a)))) {
         const spot = this.spotFor(attack.activity, [target], budget, maps);
         if (!spot) continue;
         const steps = [{ type: "move" }, stepOf(attack)];
@@ -1009,15 +1010,18 @@ export class TurnRun {
    * @returns {{action: object, targets: TokenDocument[], spot: object|null, cost: string, text: string}|null}
    */
   nextHelp() {
-    const tags = (this.attitude.help || "").split(" ").filter(Boolean);
-    if (!tags.length || this.raging) return null;
+    const ways = (this.attitude.help || "").split(" ").filter(Boolean);
+    if (!ways.length || this.raging) return null;
     const maps = new Map(), foes = targetsFor(this.td).map(t => t.token);
-    for (const tag of tags) {
-      const ready = taggedAs(this.td.actor, tag).filter(a => !this.used[costOf(a)] && !this.blocked.has(keyOf(a)) && isReady(a, this))
-        // A bonus action first: it leaves the action free to attack.
-        .sort((a, b) => (costOf(a) === "bonus" ? 0 : 1) - (costOf(b) === "bonus" ? 0 : 1));
-      const heals = ready.filter(a => innerOf(a.activity).type === "heal"), others = ready.filter(a => innerOf(a.activity).type !== "heal");
-      const found = this.#heal(heals, maps) ?? (foes.length ? this.#support(others, foes, maps) : null);
+    const ready = tag => taggedAs(this.td.actor, tag).filter(a => !this.used[costOf(a)] && !this.blocked.has(keyOf(a)) && isReady(a, this))
+      // A bonus action first: it leaves the action free to attack.
+      .sort((a, b) => (costOf(a) === "bonus" ? 0 : 1) - (costOf(b) === "bonus" ? 0 : 1));
+    const heals = a => innerOf(a.activity).type === "heal";
+    for (const way of ways) {
+      const found = way === "heal" ? this.#heal(ready("utility").filter(heals), maps)
+        : !foes.length ? null
+          : way === "buff" ? this.#support(ready("utility").filter(a => !heals(a)), foes, maps)
+            : this.#support(ready("control"), foes, maps);
       if (found) return found;
     }
     return null;
@@ -1047,8 +1051,6 @@ export class TurnRun {
       const who = whoFor(action), known = marksOf(action).length > 0, given = known ? [] : helpGiven(this.td, keyOf(action));
       const pool = who === "self" ? [this.td] : who === "enemies" ? foes : friendsOf(this.td);
       const lacking = pool.filter(t => !given.includes(t.id) && !alreadyHas(action, t));
-      // Protection goes first to whoever is in more trouble.
-      if (action.tag === "defense") lacking.sort((a, b) => TurnRun.#share(a) - TurnRun.#share(b));
       const help = lacking.length ? this.#offerTo(action, lacking, maps) : null;
       if (help) return help;
     }
@@ -1069,9 +1071,8 @@ export class TurnRun {
         spot = { map, node };
       }
       const near = t => t === td || t === first || (spot ? spot.map.distance(spot.node, spot.map.entry(t)) : gapBetween(td, t)) <= range + 0.01;
-      // An area is aimed again from where it ends up; walking first would change it.
-      if (area && spot) continue;
-      const aimed = area ? aim(td, action.activity, first, wanted, whoFor(action) === "enemies") : { targets: [first, ...wanted.filter(t => t !== first && near(t))].slice(0, count), shape: null };
+      // An area is aimed again once it has walked there.
+      const aimed = area && !spot ? aim(td, action.activity, first, wanted, whoFor(action) === "enemies") : { targets: [first, ...wanted.filter(t => t !== first && near(t))].slice(0, count), shape: null };
       if (!aimed) continue;
       const { targets, shape } = aimed;
       const walk = spot && spot.map.costOf(spot.node) ? `Moves ${Math.round(spot.map.costOf(spot.node))} ${canvas.scene.grid.units}, ` : "";
@@ -1083,14 +1084,24 @@ export class TurnRun {
   /** Gives all the help this moment allows. @returns {Promise<{given: number, halt: string|null}>} */
   async help() {
     let given = 0;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const halt = await this.#gate();
       if (halt) return { given, halt };
       const help = this.nextHelp();
       if (!help) break;
-      const { action, targets, shape, spot } = help, name = attackLabel(action);
+      const { action, spot } = help, name = attackLabel(action);
+      let { targets, shape } = help;
       if (spot) await this.walk(spot.map, spot.node);
       if (this.stopped) return { given, halt: this.stopped };
+      if (spot && innerOf(action.activity).target?.template?.type) {
+        const foes = whoFor(action) === "enemies", aimed = aim(this.td, action.activity, targets[0], foes ? foesOf(this.td) : friendsOf(this.td), foes);
+        if (!aimed) {
+          this.blocked.add(keyOf(action));
+          this.log.push({ name: `${name}: no clean shot` });
+          continue;
+        }
+        ({ targets, shape } = aimed);
+      }
       this.onStatus(help.text);
       const before = targets.map(t => t.actor.system.attributes.hp?.value ?? 0), started = Date.now();
       const workflow = await this.use(action, targets, shape);
@@ -1098,7 +1109,7 @@ export class TurnRun {
       given++;
       await this.settle(Date.now() - started);
       const healed = targets.reduce((sum, t, n) => sum + Math.max(0, (t.actor.system.attributes.hp?.value ?? 0) - before[n]), 0);
-      this.log.push({ name, target: targets.map(t => (t === this.td ? "itself" : t.name)).join(", "), result: healed ? `healed ${healed}` : "used" });
+      this.log.push({ name, target: targets.map(t => (t === this.td ? "itself" : t.name)).join(", "), result: healed ? `healed ${healed}` : workflow.saves && whoFor(action) === "enemies" ? `${workflow.failedSaves?.size ?? 0} of ${targets.length} failed the save` : "used" });
       if (!marksOf(action).length && innerOf(action.activity).type !== "heal") await noteHelp(this.td, keyOf(action), targets.map(t => t.id));
     }
     return { given, halt: null };

@@ -20,20 +20,23 @@ While it plays, **Take over** stops it at once. Change its target on the card, o
 - **Suggest from Multiattack** reads the sheet and fills them in.
 - **Never automate this creature** keeps it out for good.
 
-If no strategy reaches anybody, it uses another attack of the sheet that does, or Dashes.
+If no strategy reaches anybody, it uses another attack of the sheet that does (never one that runs out), or Dashes.
 
 ## Action tags
-Every action, feature and spell can carry a tag that says what it is for, so creatures without ordinary attacks work too:
-- **Attack** harms enemies: weapons, breaths, Fireball.
-- **Defense** heals or protects: Healing Word, Shield of Faith.
-- **Utility** helps allies or hinders enemies: Bless, Command.
+Every action, feature and spell gets a tag by itself, read from what its activity does:
+- **Attack** deals damage: weapons, breaths, Fireball.
+- **Control** hinders enemies without dealing damage: Bane, Hold Person, Slow.
+- **Utility** heals, protects or helps its own side: Healing Word, Shield of Faith, Bless.
 
-Set them in *⋮ › Autopilot › Tag its actions…*, where **Suggest the missing ones** fills them in. You can also tag a single
-item, feature or spell from its own sheet (*⋮ › Autopilot tags*): the tag goes with it wherever it is copied.
+A new feature with no activity, or with a use that only posts to chat, has no tag. Give it damage, a save or an effect and the
+tag appears; change the activity and the tag follows. One creature can have any mix of the three.
 
-- **Any attack**, in a strategy, picks the strongest action tagged Attack that can be used at that moment.
-- Plain weapon attacks and cantrip attacks count as Attack without a tag. Nothing that spends a use or a spell slot is
-  used until you tag it.
+Small icons on the NPC sheet show the tags. Click one, or use *⋮ › Autopilot tags* on the item, to choose another tag, who it
+is for, or **Not used**. Your choice goes with the item wherever it is copied; **Automatic** goes back to reading the activity.
+
+- **Any attack**, in a strategy, picks the strongest Attack action that can be used at that moment.
+- **Special attack** picks only among those that run out or have no attack roll: breaths, spells with slots, homebrew saves.
+- Control and Utility are used by creatures whose attitude says so, like Controller, Healer and Support.
 - Uses, recharges, spell slots and concentration are respected.
 - Areas are placed on the map by themselves where they catch the most enemies, and never on an ally.
 
@@ -59,8 +62,9 @@ item, feature or spell from its own sheet (*⋮ › Autopilot tags*): the tag go
 | Territorial | Chases up to 60 ft from its post, then gives up and goes back |
 | Zombie | The first enemy it meets, and no other until that one falls |
 | Random | A different enemy every round, at random |
-| Healer | Heals allies at half HP or less with its Defense actions, attacks from afar and keeps its distance |
-| Support | Uses its Utility actions on allies who lack them, then heals or attacks |
+| Healer | Heals allies at half HP or less with its healing actions, attacks from afar and keeps its distance |
+| Support | Uses its other Utility actions on allies who lack them, then heals or attacks |
+| Controller | Uses its Control actions on enemies who don't have them yet, then attacks |
 
 Every number can be changed in the library, and the same options make new attitudes. The post is where the creature stood
 when the combat began. A Bodyguard protects the nearest ally unless you choose one on its token.
@@ -92,7 +96,7 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 ## Limits
 - It moves on square grids only. On hex and gridless scenes it attacks from where it stands.
 - One floor at a time: it doesn't change floors or open doors.
-- Spells and recharge abilities need a tag. It doesn't summon, teleport, or take legendary and lair actions.
+- The automatic tag can miss: spells whose effect is only written in the description may get none. It doesn't summon, teleport, or take legendary and lair actions.
 
 ## Installation
 Foundry › Add-on Modules › Install Module, with this manifest:

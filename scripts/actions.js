@@ -1,21 +1,18 @@
 // NPC Autopilot — what a creature can do. Every action (weapon, feature or spell) carries a tag that says what it is for,
 // so the autopilot never needs to know an ability by name.
 
+import { classify, effectsOf } from "./classify.js";
 import { MODULE_ID, alliesOf, enemiesInCombat, freeLine, gapBetween, isValidTarget } from "./data.js";
 
 export const TAGS = {
-  attack: { label: "Attack", hint: "Harms enemies" },
-  defense: { label: "Defense", hint: "Heals or protects" },
-  utility: { label: "Utility", hint: "Helps allies or hinders enemies" }
+  attack: { label: "Attack", hint: "Deals damage", icon: "fa-solid fa-burst" },
+  control: { label: "Control", hint: "Hinders enemies without damage", icon: "fa-solid fa-hand" },
+  utility: { label: "Utility", hint: "Heals, protects or helps its side", icon: "fa-solid fa-hand-holding-heart" }
 };
 export const WHO = { "": "Automatic", allies: "Allies", self: "Itself", enemies: "Enemies" };
 
 const IGNORED_TYPES = new Set(["check", "forward", "order", "transform"]);
 const TURN_ACTIVATIONS = new Set(["action", "bonus", "special", "", null, undefined]);
-/** Useful, but not in the middle of a fight. */
-const PEACEFUL = /\b(detect|light|identify|comprehend|speak with|animal messenger|disguise|mending|tongues|locate|scrying|dispel|restoration|raise dead|revivify|resurrection)\b/i;
-const PROTECTS = /\b(shield of faith|sanctuary|protection|aid|warding|ward|armor|false life|mirror image|blur|barkskin|stoneskin|resistance|regenerat|heal|cure|invisibility|death ward|defen[cs]e|parry stance)\b/i;
-
 /* -------------------------------------------- */
 /*  Reading an action                           */
 /* -------------------------------------------- */
@@ -30,33 +27,22 @@ export function innerOf(activity) {
 
 const isSpell = ({ item, activity }) => item.type === "spell" || activity.type === "cast";
 const spellLevel = ({ item, activity }) => (activity.type === "cast" ? activity.cachedSpell?.system.level : item.system.level) ?? 0;
-const hasDamage = inner => !!inner.damage?.parts?.length;
-const effectNames = inner => (inner.effects ?? []).map(e => e.effect?.name).filter(Boolean);
+const effectNames = inner => effectsOf(inner).map(e => e.name).filter(Boolean);
 
-/** What it looks like, for the GM to confirm. Null when there is nothing the autopilot could do with it. */
-export function guessTag(action) {
-  const inner = innerOf(action.activity), name = inner.item?.name ?? action.item.name;
-  if (PEACEFUL.test(name)) return null;
-  if (inner.type === "heal") return "defense";
-  if (inner.type === "attack") return "attack";
-  if (["save", "damage"].includes(inner.type)) return hasDamage(inner) ? "attack" : "utility";
-  if (["utility", "enchant"].includes(inner.type)) {
-    if (PROTECTS.test(name)) return "defense";
-    if (effectNames(inner).length) return "utility";
-  }
-  return null;
+/** The GM's own choice for an action, if any. Before 0.8 there was a Defense tag, and Utility also hindered enemies. */
+function storedTag(action) {
+  const stored = action.item.getFlag(MODULE_ID, "tags")?.[action.activity.id];
+  if (!stored) return null;
+  if (stored.tag === "defense") return { ...stored, tag: "utility" };
+  return stored;
 }
 
-/** Without a tag of its own, only plain attacks and cantrip attacks count: nothing is spent unless the GM said so. */
-function defaultTag(action) {
-  return innerOf(action.activity).type === "attack" && !(isSpell(action) && spellLevel(action) > 0) ? "attack" : "";
-}
-
-const storedTag = ({ item, activity }) => item.getFlag(MODULE_ID, "tags")?.[activity.id];
+/** What the action is for, read from what it does. It follows the sheet: change the activity and the tag changes too. */
+export const autoTag = action => classify(innerOf(action.activity)) ?? "";
 
 /**
  * Everything a creature could do on its own turn, tagged or not.
- * @returns {{item: Item, activity: object, tag: string, who: string, own: boolean}[]}   own: the GM chose this tag
+ * @returns {{item: Item, activity: object, tag: string, who: string, own: boolean}[]}   own: the GM chose this tag; otherwise it was read from the activity
  */
 export function actionsOf(actor) {
   const out = [];
@@ -65,7 +51,7 @@ export function actionsOf(actor) {
     for (const activity of item.system.activities) {
       if (IGNORED_TYPES.has(activity.type) || !TURN_ACTIVATIONS.has(activity.activation?.type)) continue;
       const action = { item, activity }, stored = storedTag(action);
-      out.push({ ...action, tag: stored?.tag ?? defaultTag(action), who: stored?.who ?? "", own: !!stored });
+      out.push({ ...action, tag: stored?.tag ?? autoTag(action), who: stored?.who ?? "", own: !!stored });
     }
   }
   return out;
@@ -73,34 +59,29 @@ export function actionsOf(actor) {
 
 export const taggedAs = (actor, tag) => actionsOf(actor).filter(a => a.tag === tag);
 
-/** @param {Record<string, {tag: string, who: string}>} tags   by "item.activity" */
+/** Weapons, natural attacks and cantrips: nothing runs out when they are used. */
+export function isFree(action) {
+  const { item, activity } = action;
+  return innerOf(activity).type === "attack" && !(isSpell(action) && spellLevel(action) > 0) && !activity.uses?.max && !activity.consumption?.targets?.length;
+}
+
+/** @param {Record<string, {tag: string, who: string}|null>} tags   by "item.activity"; null goes back to automatic */
 export async function saveTags(actor, tags) {
   const updates = {};
   for (const [key, value] of Object.entries(tags)) {
     const [item, activity] = key.split(".");
     updates[item] ??= { _id: item };
-    updates[item][`flags.${MODULE_ID}.tags.${activity}`] = value;
+    updates[item][`flags.${MODULE_ID}.tags.${activity}`] = value ?? foundry.data.operators.ForcedDeletion.create();
   }
   if (Object.keys(updates).length) await actor.updateEmbeddedDocuments("Item", Object.values(updates));
 }
 
-/** Tags what the GM hasn't tagged yet, as well as it can be guessed. */
-export function suggestTags(actor) {
-  const tags = {};
-  for (const a of actionsOf(actor)) {
-    const guess = a.own || a.tag ? null : guessTag(a);
-    if (guess) tags[`${a.item.id}.${a.activity.id}`] = { tag: guess, who: "" };
-  }
-  return tags;
-}
-
-/** Who a defense or utility action is meant for. */
+/** Who an action that is not an attack is meant for. */
 export function whoFor(action) {
   if (action.who) return action.who;
-  const inner = innerOf(action.activity), type = inner.target?.affects?.type;
-  if (inner.range?.units === "self" && !inner.target?.template?.type) return "self";
-  if (type === "self") return "self";
-  if (type === "enemy" || inner.type === "save") return "enemies";
+  if (action.tag === "control") return "enemies";
+  const inner = innerOf(action.activity);
+  if (inner.target?.affects?.type === "self" || (inner.range?.units === "self" && !inner.target?.template?.type)) return "self";
   return "allies";
 }
 

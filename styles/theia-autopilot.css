@@ -42,8 +42,13 @@
 .theia-autopilot .summary .off { opacity: 0.5; }
 .theia-autopilot .row input[type=number] { flex: 0 0 4.5rem; width: 4.5rem; }
 .theia-autopilot .tags img { width: 28px; height: 28px; border: 0; flex: none; }
-.theia-autopilot .tags select { flex: 0 0 7rem; }
+.theia-autopilot .tags select { flex: 0 0 6.5rem; }
+.theia-autopilot .tags select[name=tag] { flex-basis: 10.5rem; }
 .theia-autopilot .tags li { border-left: 3px solid transparent; padding-left: 0.4rem; }
 .theia-autopilot .tags .tag-attack { border-color: #c0392b; }
-.theia-autopilot .tags .tag-defense { border-color: #3f8fd6; }
-.theia-autopilot .tags .tag-utility { border-color: #d6a63f; }
+.theia-autopilot .tags .tag-control { border-color: #9b59b6; }
+.theia-autopilot .tags .tag-utility { border-color: #3f8fd6; }
+.theia-autopilot-mark { display: inline-flex; align-self: center; align-items: center; gap: 0.2rem; padding: 0 0.3rem; font-size: 0.75rem; cursor: pointer; }
+.theia-autopilot-mark .attack { color: #c0392b; }
+.theia-autopilot-mark .control { color: #9b59b6; }
+.theia-autopilot-mark .utility { color: #3f8fd6; }
