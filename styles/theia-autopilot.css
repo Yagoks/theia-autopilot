@@ -40,3 +40,4 @@
 .theia-autopilot .row input[type=text], .theia-autopilot .row input[type=search] { flex: 1; min-width: 0; }
 .theia-autopilot .summary { margin: 0.5rem 0; padding-left: 1.4rem; }
 .theia-autopilot .summary .off { opacity: 0.5; }
+.theia-autopilot .row input[type=number] { flex: 0 0 4.5rem; width: 4.5rem; }
