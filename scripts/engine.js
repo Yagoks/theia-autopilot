@@ -6,10 +6,16 @@ import {
 } from "./data.js";
 import { GridMap, cellOf, sizeOf } from "./grid-map.js";
 import { attitudeFor, strategiesOf } from "./library.js";
+import { isAsking } from "./waits.js";
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const PAUSE = 500;
-const AFTER_REACTION = 1500;
+const AFTER_REACTION = 1000;
+/** Gambit's asks about an attack this long after it is over. */
+const ASKED_AFTER = 700;
+/** Gambit's gives 15 s to answer; the reaction's own rolls come after that. */
+const LONGEST_ANSWER = 60000;
+const WAITING = "Waiting for a reaction…";
 const EPS = 1e-6;
 const HELPLESS = ["prone", "grappled", "restrained", "stunned", "paralyzed", "petrified", "unconscious", "incapacitated"];
 
@@ -60,13 +66,24 @@ export class TurnRun {
   }
 
   /**
-   * Between two steps: wait until nobody is still answering a Midi prompt. A step that took long had a reaction in it,
-   * and the reaction's own effects (Shield's AC) can arrive just after it is over, so it gets a longer pause.
+   * Between two steps: wait until nobody is still answering a question. Reactions to an attack that is already over
+   * (Sentinel) are asked a moment after it, and their effects (Shield's AC, a speed of 0) can arrive a moment after the
+   * answer, so it looks again before moving on.
    */
   async settle(tookMs = 0) {
-    const end = Date.now() + 10000;
-    while (globalThis.MidiQOL.playerWaits?.known?.().length && Date.now() < end) await wait(100);
-    await wait(tookMs > 2500 ? AFTER_REACTION : this.fast ? 50 : PAUSE);
+    await wait(this.fast ? ASKED_AFTER : Math.max(PAUSE, ASKED_AFTER));
+    const status = this.status;
+    let asked = tookMs > 2500;
+    for (const end = Date.now() + LONGEST_ANSWER; isAsking() && Date.now() < end && !this.cancelled;) {
+      if (!asked || this.status !== WAITING) this.onStatus(this.status = WAITING);
+      asked = true;
+      while (isAsking() && Date.now() < end && !this.cancelled) await wait(100);
+      await wait(400);
+    }
+    // A minute and still no answer: better to hand over than to act on top of it.
+    this.overdue = isAsking();
+    if (this.status === WAITING) this.onStatus(this.status = status ?? null);
+    if (asked) await wait(AFTER_REACTION);
   }
 
   /* -------------------------------------------- */
@@ -507,7 +524,12 @@ export class TurnRun {
   /* -------------------------------------------- */
 
   /** Why the run must stop here, or null. */
-  get stopped() { return this.cancelled ? "you took over" : cannotAct(this.td); }
+  get stopped() {
+    if (this.cancelled) return "you took over";
+    if (this.overdue) return "somebody is still answering a question";
+    if (game.combat?.started && game.combat.combatant?.tokenId !== this.td.id) return "it is not its turn";
+    return cannotAct(this.td);
+  }
 
   /** @returns {Promise<{ok: boolean, reason?: string}>} ok: false hands the turn back to the GM */
   async play() {

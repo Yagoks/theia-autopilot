@@ -64,11 +64,17 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
     if (card?.rendered) await card.close();
   }
 
+  /** Foundry can put the turn back without telling anybody, so the card checks for itself. */
+  get late() {
+    const { combat } = this.combatant;
+    return !combat?.started || combat.combatant !== this.combatant;
+  }
+
   setAuto(on) { return on ? this.combatant.setFlag(MODULE_ID, "auto", true) : this.combatant.unsetFlag(MODULE_ID, "auto"); }
 
   #startCountdown() {
     this.timer = setInterval(() => {
-      if (!this.rendered || this.run) return this.#stopCountdown();
+      if (!this.rendered || this.run || this.late) return this.#stopCountdown();
       this.countdown--;
       if (this.countdown > 0) return this.render();
       this.#stopCountdown();
@@ -180,6 +186,7 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
   async play() {
     if (this.run) return;
     this.#stopCountdown();
+    if (this.late) return void ui.notifications.warn(`It is not ${this.td.name}'s turn.`);
     const show = () => { if (this.rendered) this.render(); };
     this.run = new TurnRun(this.td, {
       target: this.picked ? this.td.parent.tokens.get(this.targetId) : null,

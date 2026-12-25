@@ -59,7 +59,7 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 
 ## Rules it follows
 - Walls, creatures in the way, its own size, difficult terrain and the movement already spent.
-- Opportunity attacks (Gambit's Premades) stop its movement until they are answered.
+- Opportunity attacks and the other reactions Gambit's Premades asks about hold it until they are answered.
 - A shooter with an enemy next to it switches to melee; without a melee attack it Disengages as a bonus action if it can, or
   walks out and takes the opportunity attack.
 - It stands up when prone, stays put when grappled, and gives the turn back when frightened, charmed or hidden by the GM.

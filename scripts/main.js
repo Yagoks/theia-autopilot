@@ -9,6 +9,7 @@ import { Library } from "./library-app.js";
 import { RegionList } from "./region-list.js";
 import { TargetList } from "./target-list.js";
 import { TurnCard } from "./turn-card.js";
+import { watchGambit } from "./waits.js";
 
 Hooks.once("init", () => {
   library.registerLibrary(() => {
@@ -44,6 +45,8 @@ Hooks.once("init", () => {
     AutopilotConfig, GridMap, Library, RegionList, TargetList, TurnCard, TurnRun, attacksOf, getConfig, getTargeting, isRiskyRegion, library, saveConfig, targetsFor
   };
 });
+
+Hooks.once("ready", watchGambit);
 
 Hooks.on("getHeaderControlsActorSheetV2", (app, controls) => {
   if (!game.user.isGM || app.document?.type !== "npc") return;
@@ -143,6 +146,12 @@ Hooks.on("combatTurnChange", combat => offer(combat));
 Hooks.on("deleteCombat", combat => { if (TurnCard.current?.combatant.combat === combat) TurnCard.shut(); });
 Hooks.on("canvasReady", () => { if (game.combat?.started && !TurnCard.current?.run) offer(game.combat); });
 Hooks.on("targetToken", (user, token, targeted) => { if (user.isSelf && targeted) TurnCard.current?.pick(token.id); });
+
+// The tracker is drawn again whenever the turn moves, even when no hook says so.
+Hooks.on("renderCombatTracker", foundry.utils.debounce(() => {
+  const card = TurnCard.current;
+  if (card?.late && !card.run) offer(game.combat);
+}, 200));
 
 const refresh = foundry.utils.debounce(() => TurnCard.current?.update(), 100);
 for (const hook of ["updateToken", "updateActor", "createActiveEffect", "deleteActiveEffect"]) Hooks.on(hook, refresh);
