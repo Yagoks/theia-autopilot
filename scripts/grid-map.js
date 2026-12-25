@@ -18,6 +18,7 @@ const keyOf = (i, j) => `${i},${j}`;
 export function isRiskyRegion(region) {
   const flag = region.flags?.[MODULE_ID]?.avoid;
   if (typeof flag === "boolean") return flag;
+  if (flag === "harm") return false;
   if (region.flags?.["gambits-premades"]) return false;
   return region.behaviors.some(b => {
     if (b.disabled) return false;
@@ -75,8 +76,9 @@ export class GridMap {
    * @param {(enemy: TokenDocument) => boolean} [options.avoid]   enemies whose reach it must not walk out of
    * @param {number} [options.elevation]  fly at this height instead of the current one
    * @param {{i: number, j: number}} [options.start]   plan from another cell, already at that height
+   * @param {object[]} [options.harm]   regions it won't walk into; one that is already inside may walk out
    */
-  constructor(td, { action, avoid = null, enemies = [], reachOf = () => canvas.grid.distance, elevation = td._source.elevation, start = null }) {
+  constructor(td, { action, avoid = null, enemies = [], reachOf = () => canvas.grid.distance, elevation = td._source.elevation, start = null, harm = [] }) {
     this.td = td;
     this.action = action;
     this.elevation = elevation;
@@ -85,6 +87,8 @@ export class GridMap {
     this.level = td.parent.levels?.get(td._source.level);
     this.enemies = enemies.map(e => ({ token: e, cell: cellOf(e), size: sizeOf(e), reach: reachOf(e), avoid: !!avoid?.(e) }));
     this.edges = new Map();
+    this.harm = harm;
+    this.hurting = new Map();
     this.nodes = new Map();
     this.#readTokens();
     this.#readRegions();
@@ -153,6 +157,14 @@ export class GridMap {
     return !!this.risky.length && this.footprint(cell).some(c => this.risky.some(r => r.testPoint(this.#center(c.i, c.j))));
   }
 
+  /** Would it stand on harmful ground here? */
+  harmful(cell) {
+    if (!this.harm.length) return false;
+    const k = keyOf(cell.i, cell.j);
+    if (!this.hurting.has(k)) this.hurting.set(k, this.footprint(cell).some(c => this.harm.some(r => r.testPoint(this.#center(c.i, c.j)))));
+    return this.hurting.get(k);
+  }
+
   /** Cost of a step, or null when it is not possible. */
   #step(a, di, dj) {
     const b = { i: a.i + di, j: a.j + dj };
@@ -166,6 +178,7 @@ export class GridMap {
     }
     // A diagonal brushes the corners it passes, and that is enough to fall.
     if (this.#dangerous(b) || (di && dj && (this.#dangerous({ i: b.i, j: a.j }) || this.#dangerous({ i: a.i, j: b.j })))) return null;
+    if (this.harm.length && !this.harmful(a) && (this.harmful(b) || (di && dj && (this.harmful({ i: b.i, j: a.j }) || this.harmful({ i: a.i, j: b.j }))))) return null;
     const k = Math.floor(this.elevation / canvas.grid.distance + EPS);
     const token = this.td.object, layer = canvas.tokens;
     let difficult = false;
@@ -263,8 +276,10 @@ export class GridMap {
     return null;
   }
 
-  /** The creature may cross an ally, but not stop on top of anybody. */
-  canStop(c) { return !this.footprint(c).some(f => this.occupied.has(keyOf(f.i, f.j))); }
+  /** The creature may cross an ally, but not stop on top of anybody, nor on harmful ground. */
+  canStop(c) { return !this.harmful(c) && this.isFree(c); }
+
+  isFree(c) { return !this.footprint(c).some(f => this.occupied.has(keyOf(f.i, f.j))); }
 
   isStart(c) { return c.i === this.start.i && c.j === this.start.j; }
 

@@ -3,6 +3,7 @@
 import { choosing,
   aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isFree, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
 } from "./actions.js";
+import { harmFor } from "./ground.js";
 import { needsGrappled } from "./classify.js";
 import { confusionOn, isLifted, isSlowed, rollConfusion } from "./conditions.js";
 import {
@@ -258,11 +259,61 @@ export class TurnRun {
   /*  Targets                                     */
   /* -------------------------------------------- */
 
+  /**
+   * Harmful ground this creature keeps out of. One that goes around it gives in when nothing can be attacked any other way,
+   * unless crossing could kill it.
+   */
+  #ground() {
+    if (this.attitude.ground === "cross" || this.raging || !canvas.grid.isSquare) return [];
+    const harm = harmFor(this.td, { flying: this.action === "fly" });
+    if (!harm.length) return [];
+    if (this.attitude.ground === "detour") {
+      this.crossing ??= this.#mustCross(harm);
+      if (this.crossing) return [];
+    }
+    return harm.map(h => h.region);
+  }
+
+  #mustCross(harm) {
+    if (!this.canMove) return false;
+    const ways = this.#expanded().flatMap(s => s.steps).filter(x => x.type === "attack").map(x => this.#act(x)).filter(Boolean);
+    if (!ways.length) return false;
+    const search = regions => {
+      const map = this.map({ harm: regions, avoid: null });
+      const enemies = this.picked ? [map.entry(this.picked)] : map.enemies;
+      const ranges = new Map(enemies.map(e => [e, ways.map(a => ({ range: rangesOf(a.activity, this.td, e.token).range, longRange: 0 }))]));
+      const node = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) && enemies.some(e => ranges.get(e).some(r => map.rangeFrom(n, e, r) === "normal")) });
+      return node && { map, node, cost: map.costOf(node) };
+    };
+    const regions = harm.map(h => h.region), around = search(regions), across = search([]);
+    // A way around that takes more than two turns of Dash is no way.
+    if (!across || (around && around.cost <= across.cost + this.speed * 4)) return false;
+    const hurt = harm.reduce((sum, h) => {
+      const steps = across.map.pathTo(across.node).filter(c => across.map.footprint(c).some(f => h.region.testPoint({ ...canvas.grid.getCenterPoint(f), elevation: across.map.elevation }))).length;
+      return sum + (steps ? h.damage * (h.everyStep ? steps : 1) : 0);
+    }, 0);
+    const { value = 0, temp = 0 } = this.td.actor.system.attributes.hp ?? {};
+    return hurt < value + (temp || 0);
+  }
+
+  /** On harmful ground that it keeps out of: the nearest way out, or as far as it gets. */
+  #exit() {
+    if (!this.mobile || this.budget <= 0) return null;
+    const map = this.map({ avoid: null });
+    if (!map.harmful(map.start)) return null;
+    const out = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) });
+    if (!out) return null;
+    const budget = this.budget - this.standCost;
+    const node = map.pathTo(out).filter(n => map.costOf(n) <= budget + EPS && map.isFree(n)).at(-1);
+    const ground = harmFor(this.td, { flying: this.action === "fly" }).find(h => map.footprint(map.start).some(f => h.region.testPoint({ ...canvas.grid.getCenterPoint(f), elevation: map.elevation })));
+    return node ? { map, node, name: ground?.name ?? "the harmful ground" } : null;
+  }
+
   map(options = {}) {
     const enemies = targetsFor(this.td, null, this.scope).map(t => t.token);
     for (const t of this.extraTargets ?? []) if (!enemies.includes(t)) enemies.push(t);
     return new GridMap(this.td, {
-      action: this.action, enemies,
+      action: this.action, enemies, harm: options.harm ?? this.#ground(),
       avoid: this.attitude.avoid && !this.disengaged ? canReact : null, ...options,
       reachOf: e => { if (!this.reaches.has(e.id)) this.reaches.set(e.id, reachOf(e)); return this.reaches.get(e.id); }
     });
@@ -533,6 +584,8 @@ export class TurnRun {
     if (!this.confused && confusionOn(this.td.actor)) return { steps: [], note: null, kind: "confused", text: "It is confused: rolls 1d10 for what it does" };
     const flight = this.flight();
     if (flight) return { steps: [], note: null, kind: "flee", flight, target: this.adjacentEnemies()[0] ?? null, text: flight.text };
+    const exit = this.#exit();
+    if (exit) return { steps: [], note: null, kind: "leave", text: `Leaves ${exit.name} first, then plans the rest` };
     const help = this.nextHelp();
     if (!help) return this.#fight();
     if (help.cost === "action" || isSlowed(this.td.actor)) return { steps: [], note: null, kind: "help", help, text: help.text };
@@ -694,7 +747,7 @@ export class TurnRun {
   /** All its movement in one of the four directions, or as far as it can go. */
   async #wander() {
     if (!this.mobile || this.budget <= 0) return;
-    const map = this.map(), { start } = map;
+    const map = this.map({ harm: [] }), { start } = map;
     const [i, j] = [[-1, 0], [1, 0], [0, 1], [0, -1]][Math.floor(Math.random() * 4)];
     let end = null;
     for (const node of map.reachable(this.budget)) {
@@ -718,6 +771,14 @@ export class TurnRun {
     }
     const flight = this.flight();
     if (flight) return this.flee(flight);
+    const exit = this.#exit();
+    if (exit) {
+      this.log.push({ name: `Leaves ${exit.name}` });
+      await this.walk(exit.map, exit.node);
+      const halt = await this.#gate();
+      if (halt) return { ok: false, reason: halt };
+      this.crossing = undefined;
+    }
     const helped = await this.help();
     if (helped.halt) return { ok: false, reason: helped.halt };
     if (this.used.action) {
@@ -727,7 +788,7 @@ export class TurnRun {
     let result = await this.#battle();
     // Its attack would have caught an ally, or missed its chance: another plan, without it.
     for (let tries = 0; tries < 3 && result.retry; tries++) result = await this.#battle();
-    if (!result.ok && helped.given && !this.stopped && !this.cancelled) result = { ok: true };
+    if (!result.ok && (helped.given || exit) && !this.stopped && !this.cancelled) result = { ok: true };
     if (result.ok) {
       const more = await this.help();
       if (more.halt) return { ok: false, reason: more.halt };
@@ -948,6 +1009,10 @@ export class TurnRun {
       }
       this.log.splice(this.log.indexOf(line), 1);
       if (this.stopped) return { ok: false, reason: this.stopped };
+    }
+    if (this.#ground().length) {
+      this.log.push({ name: "Waits: harmful ground in the way" });
+      return { ok: true };
     }
     // No room beside a crowded target: it waits for its turn. One that never gives up on its prey or its area waits too.
     if (this.anchor || this.attitude.order === "stick" || this.#crowded(goal)) {

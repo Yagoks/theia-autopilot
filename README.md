@@ -73,6 +73,18 @@ is for, or **Not used**. Your choice goes with the item wherever it is copied; *
 Every number can be changed in the library, and the same options make new attitudes. The post is where the creature stood
 when the combat began. A Bodyguard protects the nearest ally unless you choose one on its token.
 
+### Harmful ground
+Areas of spells that hurt or hold (Spike Growth, Wall of Fire, Cloud of Daggers, Web…) are recognized by themselves. Each attitude
+has its own way with them, and you can change it in the library:
+- **Walks through it:** Hunter, Executioner, Vengeful, Bodyguard, Berserker, Zombie, Random.
+- **Goes around it**, even if it takes a Dash, and crosses only when there is no other way and it would survive: Simple, Focused,
+  Mage hunter, Pack hunter, Bully, Tank buster, Territorial, Versatile.
+- **Never walks into it**, and shoots or waits instead: Opportunist, Skirmisher, Coward, Survivor, Sentry, Healer, Support,
+  Controller.
+
+A creature immune to the damage walks through, a flyer passes over what is on the floor, and one that is caught inside leaves
+first. Mark lava and the like as **Harmful** in the settings, under **Regions NPCs avoid**.
+
 The robot button on the token HUD gives one or more tokens an attitude, a target list and an ally to protect.
 
 ## Library
@@ -105,7 +117,6 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 
 ## Limits
 - It moves on square grids only. On hex and gridless scenes it attacks from where it stands.
-- It walks through harmful ground, like Spike Growth, when that is the cheapest way.
 - One floor at a time: it doesn't change floors or open doors.
 - The automatic tag can miss: spells whose effect is only written in the description may get none. It doesn't summon, teleport, or take legendary and lair actions.
 

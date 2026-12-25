@@ -1,5 +1,6 @@
 // NPC Autopilot — the library window: presets, attitudes, applying to many creatures, export and import.
 
+import { GROUND } from "./ground.js";
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig } from "./data.js";
 import {
   ANCHORS, ANY, EXAMPLES, HELPS, ORDERS, RETREAT_AT, ROLES, SPECIAL, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
@@ -191,7 +192,7 @@ export class AttitudeEditor extends Base {
       async save() {
         const get = n => this.element.querySelector(`[name=${n}]`);
         await saveAttitude(this.attitude, { name: get("name").value.trim() || "Unnamed", order: get("order").value, finish: get("finish").checked,
-          avoid: get("avoid").checked, stepBack: get("stepBack").checked, watch: get("watch").checked, help: get("help").value, alternate: get("alternate").checked, healAt: Number(get("healAt").value), raise: get("raise").checked, anchor: get("anchor").value,
+          avoid: get("avoid").checked, stepBack: get("stepBack").checked, watch: get("watch").checked, help: get("help").value, alternate: get("alternate").checked, ground: get("ground").value, healAt: Number(get("healAt").value), raise: get("raise").checked, anchor: get("anchor").value,
           leash: Number(get("leash").value), retreat: Number(get("retreat").value), rage: Number(get("rage").value) });
         this.close();
       }
@@ -199,7 +200,7 @@ export class AttitudeEditor extends Base {
   };
 
   html() {
-    const { name, order, finish, avoid, stepBack, retreat, rage, anchor, leash, watch, help, healAt, raise, alternate } = this.data;
+    const { name, order, finish, avoid, stepBack, retreat, rage, anchor, leash, watch, help, healAt, raise, alternate, ground } = this.data;
     return `<label class="row">Name <input type="text" name="name" value="${esc(name)}"></label>
       <label class="row">Attacks <select name="order">${Object.entries(ORDERS).map(([k, label]) => `<option value="${k}" ${k === order ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row"><input type="checkbox" name="finish" ${finish ? "checked" : ""}> Also attacks listed characters at 0 HP</label>
@@ -214,6 +215,8 @@ export class AttitudeEditor extends Base {
       <label class="row">Area <select name="anchor">${Object.entries(ANCHORS).map(([k, label]) => `<option value="${k}" ${k === (anchor ?? "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row">Up to <input type="number" name="leash" value="${leash}" min="0" step="5"> ft from it</label>
       <label class="row"><input type="checkbox" name="watch" ${watch ? "checked" : ""}> Ignores enemies outside that area</label>
+      <label class="row">Harmful ground <select name="ground">${Object.entries(GROUND).map(([k, label]) => `<option value="${k}" ${k === ground ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <p class="note">Areas of spells that hurt or hold, like Spike Growth, Wall of Fire or Web. A creature immune to the damage walks through.</p>
       <h4>When it is hurt</h4>
       <label class="row">Attacks whoever is nearest, friend or foe, at <input type="number" name="rage" value="${rage || ""}" min="0" max="99" step="1" placeholder="never"> % of its HP or less</label>
       <label class="row">Disengages and runs away at <input type="number" name="retreat" value="${retreat || ""}" min="0" max="99" step="1" placeholder="never"> % of its HP or less</label>

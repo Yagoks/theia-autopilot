@@ -2,6 +2,7 @@
 
 import { MODULE_ID, attackLabel, attacksOf, baseActor, findAttack, getConfig, getTargeting, isMelee, isRanged, multiattackOf, saveConfig } from "./data.js";
 import { actionsOf, innerOf, isFree, whoFor } from "./actions.js";
+import { GROUND } from "./ground.js";
 import { readMultiattack } from "./multiattack.js";
 
 export const ROLES = {
@@ -59,29 +60,29 @@ export const RETREAT_AT = 50;
 const BUILT_IN = {
   simple: { name: "Simple", order: "nearest", finish: false },
   focused: { name: "Focused", order: "list", finish: false },
-  hunter: { name: "Hunter", order: "first", finish: true },
-  opportunist: { name: "Opportunist", order: "weakest", avoid: true },
-  coward: { name: "Coward", order: "nearest", retreat: RETREAT_AT },
-  vengeful: { name: "Vengeful", order: "avenger" },
-  executioner: { name: "Executioner", order: "list", finish: true },
-  skirmisher: { name: "Skirmisher", order: "weakest", avoid: true, stepBack: true },
-  survivor: { name: "Survivor", order: "avenger", retreat: RETREAT_AT },
-  bodyguard: { name: "Bodyguard", order: "guard", anchor: "ward", leash: 10 },
+  hunter: { name: "Hunter", order: "first", finish: true, ground: "cross" },
+  opportunist: { name: "Opportunist", order: "weakest", avoid: true, ground: "never" },
+  coward: { name: "Coward", order: "nearest", retreat: RETREAT_AT, ground: "never" },
+  vengeful: { name: "Vengeful", order: "avenger", ground: "cross" },
+  executioner: { name: "Executioner", order: "list", finish: true, ground: "cross" },
+  skirmisher: { name: "Skirmisher", order: "weakest", avoid: true, stepBack: true, ground: "never" },
+  survivor: { name: "Survivor", order: "avenger", retreat: RETREAT_AT, ground: "never" },
+  bodyguard: { name: "Bodyguard", order: "guard", anchor: "ward", leash: 10, ground: "cross" },
   magehunter: { name: "Mage hunter", order: "caster" },
   packhunter: { name: "Pack hunter", order: "pack" },
   bully: { name: "Bully", order: "helpless" },
   tankbuster: { name: "Tank buster", order: "toughest" },
-  berserker: { name: "Berserker", order: "list", rage: 50 },
-  sentry: { name: "Sentry", order: "nearest", anchor: "post", leash: 30, watch: true },
+  berserker: { name: "Berserker", order: "list", rage: 50, ground: "cross" },
+  sentry: { name: "Sentry", order: "nearest", anchor: "post", leash: 30, watch: true, ground: "never" },
   territorial: { name: "Territorial", order: "nearest", anchor: "post", leash: 60 },
-  zombie: { name: "Zombie", order: "stick" },
-  random: { name: "Random", order: "random" },
-  healer: { name: "Healer", order: "nearest", help: "heal buff", avoid: true, stepBack: true },
-  support: { name: "Support", order: "nearest", help: "buff heal" },
-  controller: { name: "Controller", order: "nearest", help: "control", avoid: true },
+  zombie: { name: "Zombie", order: "stick", ground: "cross" },
+  random: { name: "Random", order: "random", ground: "cross" },
+  healer: { name: "Healer", order: "nearest", help: "heal buff", avoid: true, stepBack: true, ground: "never" },
+  support: { name: "Support", order: "nearest", help: "buff heal", ground: "never" },
+  controller: { name: "Controller", order: "nearest", help: "control", avoid: true, ground: "never" },
   versatile: { name: "Versatile", order: "nearest", help: "heal control", alternate: true }
 };
-const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false, alternate: false };
+const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false, alternate: false, ground: "detour" };
 
 const text = v => (typeof v === "string" ? v.slice(0, 80) : "");
 const clone = foundry.utils.deepClone;
@@ -105,6 +106,7 @@ export function attitudes() {
   for (const a of Object.values(out)) {
     if (!ORDERS[a.order]) a.order = "nearest";
     a.help = OLD_HELPS[a.help] ?? a.help;
+    if (!GROUND[a.ground]) a.ground = "detour";
   }
   return out;
 }
@@ -118,6 +120,7 @@ export const attitudeHint = a => [
   a.help && `Before attacking: ${HELPS[a.help][0].toLowerCase()}${HELPS[a.help].slice(1)}.`,
   a.help?.includes("control") && a.alternate && "Attacks in the round after spending its action on Control.",
   a.help?.includes("heal") && `Heals at ${a.healAt}% HP or less${a.raise ? ", even at 0" : ""}.`,
+  `Harmful ground: ${GROUND[a.ground][0].toLowerCase()}${GROUND[a.ground].slice(1)}.`,
   a.stepBack && "Steps back after attacking.",
   a.anchor && `${ANCHORS[a.anchor]}: up to ${a.leash} ft.`,
   a.anchor && a.watch && "Ignores enemies outside that area.",
@@ -131,7 +134,8 @@ const cleanAttitude = a => ({
   name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid, stepBack: !!a.stepBack,
   retreat: percent(a.retreat), rage: percent(a.rage),
   anchor: Object.hasOwn(ANCHORS, a.anchor ?? "") ? a.anchor ?? "" : "", leash: Math.max(0, Math.floor(Number(a.leash)) || DEFAULT_LEASH), watch: !!a.watch,
-  help: Object.hasOwn(HELPS, a.help ?? "") ? a.help ?? "" : "", healAt: percent(a.healAt) || 50, raise: !!a.raise, alternate: !!a.alternate
+  help: Object.hasOwn(HELPS, a.help ?? "") ? a.help ?? "" : "", healAt: percent(a.healAt) || 50, raise: !!a.raise, alternate: !!a.alternate,
+  ground: Object.hasOwn(GROUND, a.ground ?? "") ? a.ground : "detour"
 });
 
 export async function saveAttitude(id, attitude) {
