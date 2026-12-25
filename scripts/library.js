@@ -18,8 +18,23 @@ export const ORDERS = {
   list: "The first name on the target list it can reach, then anybody else",
   first: "Only the first name on the target list, past everybody else",
   weakest: "The enemy with the fewest hit points it can reach",
-  avenger: "Whoever hit it last, or the nearest enemy when nobody has"
+  avenger: "Whoever hit it last, or the nearest enemy when nobody has",
+  guard: "Whoever is next to the ally it protects, then the enemies closest to that ally",
+  caster: "Whoever is concentrating, then whoever cast a spell last",
+  pack: "An enemy that already has one of its allies beside it",
+  helpless: "An enemy that is prone, grappled, restrained or worse",
+  toughest: "The enemy with the highest AC, then the most hit points",
+  stick: "The first enemy it meets, and no other until that one falls",
+  random: "A different enemy every round, at random"
 };
+
+/** What an attitude may stay close to. */
+export const ANCHORS = {
+  "": "Goes anywhere",
+  post: "Stays near its post, where it stood when the combat began",
+  ward: "Stays near the ally it protects"
+};
+const DEFAULT_LEASH = 30;
 
 /** Share of its hit points, in %, at which a Coward gives up the fight. */
 export const RETREAT_AT = 50;
@@ -30,9 +45,22 @@ const BUILT_IN = {
   hunter: { name: "Hunter", order: "first", finish: true },
   opportunist: { name: "Opportunist", order: "weakest", avoid: true },
   coward: { name: "Coward", order: "nearest", retreat: RETREAT_AT },
-  vengeful: { name: "Vengeful", order: "avenger" }
+  vengeful: { name: "Vengeful", order: "avenger" },
+  executioner: { name: "Executioner", order: "list", finish: true },
+  skirmisher: { name: "Skirmisher", order: "weakest", avoid: true, stepBack: true },
+  survivor: { name: "Survivor", order: "avenger", retreat: RETREAT_AT },
+  bodyguard: { name: "Bodyguard", order: "guard", anchor: "ward", leash: 10 },
+  magehunter: { name: "Mage hunter", order: "caster" },
+  packhunter: { name: "Pack hunter", order: "pack" },
+  bully: { name: "Bully", order: "helpless" },
+  tankbuster: { name: "Tank buster", order: "toughest" },
+  berserker: { name: "Berserker", order: "list", rage: 50 },
+  sentry: { name: "Sentry", order: "nearest", anchor: "post", leash: 30, watch: true },
+  territorial: { name: "Territorial", order: "nearest", anchor: "post", leash: 60 },
+  zombie: { name: "Zombie", order: "stick" },
+  random: { name: "Random", order: "random" }
 };
-const PLAIN = { finish: false, avoid: false, retreat: 0 };
+const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false };
 
 const text = v => (typeof v === "string" ? v.slice(0, 80) : "");
 const clone = foundry.utils.deepClone;
@@ -48,7 +76,7 @@ export function registerLibrary(onChange) {
 /*  Attitudes                                   */
 /* -------------------------------------------- */
 
-/** @returns {Record<string, {name: string, order: string, finish: boolean, builtIn: boolean, edited: boolean}>} */
+/** @returns {Record<string, object>} by id; see cleanAttitude for the fields, plus `builtIn` and `edited` */
 export function attitudes() {
   const saved = read("attitudes"), out = {};
   for (const [id, a] of Object.entries(BUILT_IN)) out[id] = { ...PLAIN, ...a, ...saved[id], builtIn: true, edited: id in saved };
@@ -63,12 +91,19 @@ export const attitudeHint = a => [
   `${ORDERS[a.order]}.`,
   a.finish && "Also attacks listed characters at 0 HP.",
   a.avoid && "Never provokes opportunity attacks.",
+  a.stepBack && "Steps back after attacking.",
+  a.anchor && `${ANCHORS[a.anchor]}: up to ${a.leash} ft.`,
+  a.anchor && a.watch && "Ignores enemies outside that area.",
+  a.rage > 0 && `At ${a.rage}% of its HP or less it attacks whoever is nearest, friend or foe.`,
   a.retreat > 0 && `Disengages and runs away at ${a.retreat}% of its HP or less.`
 ].filter(Boolean).join(" ");
 
+const percent = v => Math.clamp(Math.floor(Number(v)) || 0, 0, 99);
+
 const cleanAttitude = a => ({
-  name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid,
-  retreat: Math.clamp(Math.floor(Number(a.retreat)) || 0, 0, 99)
+  name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid, stepBack: !!a.stepBack,
+  retreat: percent(a.retreat), rage: percent(a.rage),
+  anchor: Object.hasOwn(ANCHORS, a.anchor ?? "") ? a.anchor ?? "" : "", leash: Math.max(0, Math.floor(Number(a.leash)) || DEFAULT_LEASH), watch: !!a.watch
 });
 
 export async function saveAttitude(id, attitude) {

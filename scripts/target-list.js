@@ -41,6 +41,11 @@ export class TargetList extends foundry.applications.api.ApplicationV2 {
     return [...out];
   }
 
+  #allies() {
+    const own = this.tokens[0];
+    return own.parent.tokens.filter(t => t.actor && !this.tokens.includes(t) && t.disposition === own.disposition).map(t => [t.uuid, t.name]);
+  }
+
   async _renderHTML() {
     const div = document.createElement("div");
     if (!this.tokens.length) {
@@ -60,7 +65,9 @@ export class TargetList extends foundry.applications.api.ApplicationV2 {
         || `<li class="empty">Nobody listed.</li>`}</ol>
       <label class="row">Add <select name="add"><option value=""></option>${this.#candidates().map(([uuid, name]) =>
         `<option value="${uuid}">${esc(name)}</option>`).join("")}</select></label>
-      ${used.order === "nearest" ? `<p class="note">This attitude doesn't use the list.</p>`
+      ${used.anchor === "ward" ? `<label class="row">Protects <select name="ward"><option value="">The nearest ally</option>${this.#allies().map(([uuid, name]) =>
+        `<option value="${uuid}" ${uuid === this.targeting.ward?.uuid ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>` : ""}
+      ${!["list", "first"].includes(used.order) ? `<p class="note">This attitude doesn't use the list.</p>`
         : list.length ? "" : `<p class="warn">Without a list it goes for the nearest enemy.</p>`}
       <footer><button type="button" data-action="save"><i class="fa-solid fa-floppy-disk"></i> Save${this.tokens.length > 1 ? ` on ${this.tokens.length} tokens` : ""}</button></footer>`;
     return div;
@@ -71,6 +78,9 @@ export class TargetList extends foundry.applications.api.ApplicationV2 {
   _onRender() {
     const root = this.element;
     root.querySelector("[name=attitude]")?.addEventListener("change", ev => { this.targeting.attitude = ev.target.value; this.render(); });
+    root.querySelector("[name=ward]")?.addEventListener("change", ev => {
+      this.targeting.ward = ev.target.value ? { uuid: ev.target.value, name: ev.target.selectedOptions[0].textContent } : null;
+    });
     root.querySelector("[name=add]")?.addEventListener("change", ev => {
       const name = ev.target.selectedOptions[0]?.textContent;
       if (ev.target.value) this.targeting.list.push({ uuid: ev.target.value, name });

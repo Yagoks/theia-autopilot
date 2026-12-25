@@ -1,16 +1,25 @@
 // NPC Autopilot — decides and plays one turn. Each step waits for the previous one to be completely over, reactions included.
 
 import {
-  MODULE_ID, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, getTargeting, hasBonusDisengage, isConcealed,
-  isIncapacitated, isRanged, isValidTarget, lastAttacker, markFound, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
+  MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage,
+  isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
 } from "./data.js";
-import { GridMap, cellOf } from "./grid-map.js";
+import { GridMap, cellOf, sizeOf } from "./grid-map.js";
 import { attitudeFor, strategiesOf } from "./library.js";
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const PAUSE = 500;
 const AFTER_REACTION = 1500;
 const EPS = 1e-6;
+const HELPLESS = ["prone", "grappled", "restrained", "stunned", "paralyzed", "petrified", "unconscious", "incapacitated"];
+
+/** The same number all through a creature's turn, another one next round. */
+function lot(text) {
+  let h = 2166136261;
+  for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  return (h ^ (h >>> 13)) >>> 0;
+}
 
 export class TurnRun {
   /**
@@ -37,7 +46,11 @@ export class TurnRun {
     this.strategies = strategiesOf(td.actor).filter(s => s.steps.some(x => x.type === "attack"));
     this.steps = this.strategies[0]?.steps ?? [];
     this.attitude = attitudeFor(td);
-    this.list = getTargeting(td).list;
+    if (this.attitude.stepBack) {
+      this.strategies = this.strategies.map(s => (s.steps.some(x => x.type === "retreat") ? s : { ...s, steps: [...s.steps, { type: "retreat" }] }));
+    }
+    this.targeting = getTargeting(td);
+    this.list = this.targeting.list;
     this.spent = this.#walkedByHand();
   }
 
@@ -54,6 +67,80 @@ export class TurnRun {
     const end = Date.now() + 10000;
     while (globalThis.MidiQOL.playerWaits?.known?.().length && Date.now() < end) await wait(100);
     await wait(tookMs > 2500 ? AFTER_REACTION : this.fast ? 50 : PAUSE);
+  }
+
+  /* -------------------------------------------- */
+  /*  Attitude                                    */
+  /* -------------------------------------------- */
+
+  /** What is left of its hit points, from 0 to 1. */
+  get health() {
+    const { value, max } = this.td.actor.system.attributes.hp ?? {};
+    return max ? value / max : 1;
+  }
+
+  /** Too hurt to tell friend from foe. */
+  get raging() { return this.attitude.rage > 0 && this.health <= this.attitude.rage / 100; }
+
+  /** Who counts as a target. */
+  get scope() { return { anyone: this.raging }; }
+
+  /** The place or the ally it stays close to. The GM's own pick lets it loose. */
+  get anchor() {
+    if (this.picked || this.raging || !this.attitude.anchor || !canvas.grid.isSquare) return null;
+    const { td } = this;
+    if (this.attitude.anchor === "post") {
+      const post = postOf(td) ?? td._source;
+      return { kind: "post", cell: cellOf(td, post), size: sizeOf(td), token: { _source: { elevation: post.elevation } }, reach: 0 };
+    }
+    const ward = this.ward;
+    return ward ? { kind: "ward", name: ward.name, cell: cellOf(ward), size: sizeOf(ward), token: ward, reach: 0 } : null;
+  }
+
+  /** The ally it protects: the one chosen on its token, else the nearest. */
+  get ward() {
+    const allies = alliesOf(this.td), { ward } = this.targeting;
+    return allies.find(t => t.uuid === ward?.uuid) ?? allies.sort((a, b) => gapBetween(this.td, a) - gapBetween(this.td, b))[0] ?? null;
+  }
+
+  /** Is this cell back where it belongs: on its very post, or close enough to its ally? */
+  #home(map, anchor, cell) {
+    if (anchor.kind === "post") return cell.i === anchor.cell.i && cell.j === anchor.cell.j;
+    return map.distance(cell, anchor) <= this.attitude.leash + EPS;
+  }
+
+  /** Distance from the anchor to a target, as if the creature stood on it. */
+  #fromAnchor(map, anchor, target) { return map.between(anchor, map.entry(target)); }
+
+  /** Cells its leash lets it stop on. */
+  #leashed(map, cells) {
+    const { anchor } = this;
+    return anchor ? cells.filter(c => map.distance(c, anchor) <= this.attitude.leash + EPS) : cells;
+  }
+
+  /** How much it wants each target, lowest first; ties keep the walking order. Null: the walking order is enough. */
+  #wish(order) {
+    const { td } = this, step = canvas.grid.distance;
+    const attributes = t => t.actor.system.attributes ?? {};
+    switch (order) {
+      case "weakest": return t => attributes(t).hp?.value ?? Infinity;
+      case "toughest": return t => -((attributes(t).ac?.value ?? 0) * 1e5 + (attributes(t).hp?.value ?? 0));
+      case "helpless": return t => (HELPLESS.some(s => t.actor.statuses.has(s)) ? 0 : 1);
+      case "caster": {
+        const last = lastCaster();
+        return t => (t.actor.statuses.has("concentrating") ? 0 : t.id === last ? 1 : 2);
+      }
+      case "pack": {
+        const pack = alliesOf(td).filter(a => !isIncapacitated(a));
+        return t => -pack.filter(a => gapBetween(a, t) <= step + EPS).length;
+      }
+      case "guard": {
+        const ward = this.ward;
+        return ward ? t => gapBetween(ward, t) : null;
+      }
+      case "random": return t => lot(`${game.combat?.id}.${game.combat?.round}.${td.id}.${t.id}`);
+      default: return null;
+    }
   }
 
   /* -------------------------------------------- */
@@ -94,7 +181,7 @@ export class TurnRun {
   /* -------------------------------------------- */
 
   map(options = {}) {
-    const enemies = targetsFor(this.td).map(t => t.token);
+    const enemies = targetsFor(this.td, null, this.scope).map(t => t.token);
     for (const t of this.extraTargets ?? []) if (!enemies.includes(t)) enemies.push(t);
     return new GridMap(this.td, {
       action: this.action, enemies,
@@ -105,7 +192,7 @@ export class TurnRun {
 
   /** Visible enemies by walking distance (summons last). */
   #visible() {
-    if (!this.canMove) return targetsFor(this.td).map(t => t.token);
+    if (!this.canMove) return targetsFor(this.td, null, this.scope).map(t => t.token);
     const map = this.map(), near = new Map(), left = new Set(map.enemies), step = canvas.grid.distance;
     map.expand(Infinity, {
       maxNodes: 3000,
@@ -116,7 +203,7 @@ export class TurnRun {
       }
     });
     this.near = near;
-    return targetsFor(this.td, t => near.get(t.id) ?? 1e6).map(t => t.token);
+    return targetsFor(this.td, t => near.get(t.id) ?? 1e6, this.scope).map(t => t.token);
   }
 
   /**
@@ -126,10 +213,24 @@ export class TurnRun {
   order() {
     const td = this.td;
     this.extraTargets = [];
-    const picked = this.picked && isValidTarget(td, this.picked, { downed: true }) ? this.picked : null;
+    const picked = this.picked && isValidTarget(td, this.picked, { downed: true, anyone: true }) ? this.picked : null;
     if (picked) this.extraTargets.push(picked);
     let listed = this.list.flatMap(entry => enemiesInCombat(td, { downed: this.attitude.finish }).filter(t => targetUuid(t) === entry.uuid));
     let order = this.attitude.order, note = null;
+    if (this.raging) {
+      order = "nearest";
+      note = "In a rage: friend or foe";
+    }
+    if (order === "guard") note = this.ward ? `Protects ${this.ward.name}` : "No ally to protect: goes for the nearest";
+    // Never changes its mind: the same prey until it falls, even when it can't get there.
+    if (order === "stick" && !picked) {
+      const prey = preyOf(td);
+      if (prey && isEnemy(td, prey) && enemiesInCombat(td).includes(prey)) {
+        if (isValidTarget(td, prey)) return { targets: [prey], search: null, note: `Only wants ${prey.name}` };
+        return { targets: [], search: isConcealed(td, prey) ? prey : null, note: `${prey.name} is out of sight` };
+      }
+      return { targets: this.#visible().slice(0, 1), search: null, note: null };
+    }
     if (order === "avenger") {
       const attacker = lastAttacker(td);
       listed = attacker && enemiesInCombat(td).includes(attacker) ? [attacker] : [];
@@ -165,17 +266,20 @@ export class TurnRun {
     }
     const visible = this.#visible();
     let targets = visible;
-    if (order === "weakest") {
-      const hp = t => t.actor.system.attributes.hp?.value ?? Infinity;
-      targets = visible.map((t, i) => ({ t, i })).sort((a, b) => hp(a.t) - hp(b.t) || a.i - b.i).map(x => x.t);
-    }
+    const wish = this.#wish(order);
+    if (wish) targets = visible.map((t, i) => ({ t, i, w: wish(t) })).sort((a, b) => a.w - b.w || a.i - b.i).map(x => x.t);
     if (order === "list") {
       const first = listed.filter(t => visible.includes(t) || this.extraTargets.includes(t));
       targets = [...first, ...visible.filter(t => !first.includes(t))];
     }
     if (picked) targets = [picked, ...targets.filter(t => t !== picked)];
+    const { anchor } = this;
+    if (anchor && this.attitude.watch) {
+      const map = this.map();
+      targets = targets.filter(t => this.#fromAnchor(map, anchor, t) <= this.attitude.leash + EPS);
+    }
     let search = null;
-    if (!targets.length) {
+    if (!visible.length && !targets.length && !anchor) {
       const hidden = enemiesInCombat(td).filter(t => isConcealed(td, t));
       search = listed.find(t => hidden.includes(t)) ?? hidden.sort((a, b) => this.#straight(a) - this.#straight(b))[0] ?? null;
     }
@@ -187,7 +291,7 @@ export class TurnRun {
   /** Enemies next to it that would spoil a ranged attack. */
   adjacentEnemies() {
     const step = canvas.grid.distance;
-    return targetsFor(this.td).filter(t => t.distance <= step + EPS && !isIncapacitated(t.token)).map(t => t.token);
+    return targetsFor(this.td, null, this.scope).filter(t => t.distance <= step + EPS && !isIncapacitated(t.token)).map(t => t.token);
   }
 
   /** The current target when this attack reaches it, else the first other one in reach. Normal range comes first. */
@@ -259,7 +363,7 @@ export class TurnRun {
   #cells(maps, elevation, budget) {
     if (!maps.has(elevation)) {
       const map = this.map({ elevation });
-      maps.set(elevation, { map, cells: map.reachable(budget) });
+      maps.set(elevation, { map, cells: this.#leashed(map, map.reachable(budget)) });
     }
     return maps.get(elevation);
   }
@@ -298,7 +402,8 @@ export class TurnRun {
     let map = first.map, cells = first.cells, left = budget, spent = 0, walked = false;
     let node = map.nodes.get(`${map.start.i},${map.start.j}`);
     // Flying to the target's height is itself a move.
-    let here = map.climb ? null : node;
+    // Nor does it fight from outside its leash.
+    let here = map.climb || !this.#leashed(map, [node]).length ? null : node;
     let hits = 0, misses = 0, dis = false;
     for (const [i, step] of steps.entries()) {
       if (step.type === "retreat") continue;
@@ -310,7 +415,7 @@ export class TurnRun {
         if (here && map.rangeFrom(here, map.entry(target), reach ? { range: reach, longRange: 0 } : ranges) === "normal") continue;
         if (walked) {
           map = this.map({ elevation, start: node });
-          cells = map.reachable(left);
+          cells = this.#leashed(map, map.reachable(left));
         }
         const spot = this.spotOn(map, cells, attack.activity, target);
         if (!spot) continue;
@@ -348,6 +453,8 @@ export class TurnRun {
     const { targets, search, note } = this.order();
     const base = { steps: [], note };
     if (search) return { ...base, kind: "search", target: search, text: `Looks for ${search.name}` };
+    if (!targets.length && this.anchor) return this.#stay(base);
+    if (!targets.length && this.attitude.order === "stick" && note) return { ...base, kind: "hold", text: "Waits" };
     if (!targets.length) return { ...base, kind: "none", text: "It sees no enemy in the combat" };
     this.targets = targets;
     const budget = Math.max(0, this.budget - this.standCost), maps = new Map();
@@ -368,7 +475,7 @@ export class TurnRun {
       }
     }
     if (partial) return partial;
-    if (!this.canMove) return { ...base, kind: "none", text: "No target in reach" };
+    if (!this.canMove) return this.anchor ? this.#stay(base) : { ...base, kind: "none", text: "No target in reach" };
 
     for (const target of targets) {
       for (const attack of attacksOf(this.td.actor)) {
@@ -378,7 +485,21 @@ export class TurnRun {
         return { ...base, kind: "other", target, steps, text: `Nothing planned reaches: ${attackLabel(attack)} → ${target.name}` };
       }
     }
+    const { anchor } = this;
+    if (anchor) {
+      // Runs at an enemy inside its area; gives up on the others.
+      const map = this.map(), near = targets.find(t => this.#fromAnchor(map, anchor, t) <= this.attitude.leash + EPS);
+      if (!near || anchor.kind === "ward") return this.#stay(base);
+      return { ...base, kind: "dash", target: near, text: `Nobody in reach: Dash towards ${near.name}` };
+    }
     return { ...base, kind: "dash", target: targets[0], text: `Nobody in reach: Dash towards ${targets[0].name}` };
+  }
+
+  /** Nobody to fight: back to where it belongs, or stay there. */
+  #stay(base) {
+    const { anchor } = this, map = this.map();
+    if (this.#home(map, anchor, map.start) || !this.mobile) return { ...base, kind: "hold", text: anchor.kind === "post" ? "Holds its post" : `Stays with ${anchor.name}` };
+    return { ...base, kind: "return", text: anchor.kind === "post" ? "Goes back to its post" : `Goes back to ${anchor.name}` };
   }
 
   /* -------------------------------------------- */
@@ -432,8 +553,14 @@ export class TurnRun {
     if (plan.note) this.log.push({ name: plan.note });
     if (plan.kind === "none") return { ok: false, reason: plan.text.toLowerCase() };
     if (plan.kind === "flee") return this.flee(plan.flight);
+    if (plan.kind === "hold") {
+      this.log.push({ name: plan.text });
+      return { ok: true };
+    }
+    if (plan.kind === "return") return this.goBack(plan.text);
     if (plan.kind === "search") return this.search(plan.target);
     this.target = plan.target;
+    if (this.attitude.order === "stick" && preyOf(this.td) !== plan.target) await setPrey(this.td, plan.target);
     if (plan.kind === "dash") return this.dash(plan.target);
 
     this.steps = plan.steps;
@@ -498,7 +625,7 @@ export class TurnRun {
 
   /** Targets still worth attacking. When all are gone, the attitude chooses again. */
   #standing() {
-    const alive = (this.targets ?? []).filter(t => isValidTarget(this.td, t, { downed: this.attitude.finish || t === this.picked }));
+    const alive = (this.targets ?? []).filter(t => isValidTarget(this.td, t, { downed: this.attitude.finish || t === this.picked, anyone: this.raging || t === this.picked }));
     if (alive.length) return alive;
     return this.targets = this.order().targets;
   }
@@ -585,8 +712,7 @@ export class TurnRun {
    * Null when it is still fighting, or cornered with nowhere better to go.
    */
   flight() {
-    const hp = this.td.actor.system.attributes.hp ?? {};
-    if (!(this.attitude.retreat > 0) || !hp.max || hp.value / hp.max > this.attitude.retreat / 100 || !this.mobile || this.picked) return null;
+    if (!(this.attitude.retreat > 0) || this.health > this.attitude.retreat / 100 || !this.mobile || this.picked) return null;
     const dash = hasBonusDisengage(this.td.actor);
     const budget = Math.max(0, this.budget - this.standCost + (dash ? this.speed : 0));
     if (!this.#farthest(budget, true)) return null;
@@ -603,24 +729,61 @@ export class TurnRun {
     return halt ? { ok: false, reason: halt } : { ok: true };
   }
 
-  /** Nobody in reach and no other attack: run towards the target, as far as it goes. */
+  /** Nobody in reach and no other attack: run towards the target, as far as it goes, or towards the next one. */
   async dash(goal) {
     this.dashed = true;
-    this.log.push({ name: `Dashes towards ${goal.name}` });
-    if (!await this.runTowards(goal)) return { ok: false, reason: this.stopped ?? `there is no way to ${goal.name}` };
+    for (const target of this.anchor || this.attitude.order === "stick" ? [goal] : [goal, ...this.targets.filter(t => t !== goal)]) {
+      const line = { name: `Dashes towards ${target.name}` };
+      this.log.push(line);
+      if (await this.runTowards(target)) {
+        const halt = await this.#gate();
+        return halt ? { ok: false, reason: halt } : { ok: true };
+      }
+      this.log.splice(this.log.indexOf(line), 1);
+      if (this.stopped) return { ok: false, reason: this.stopped };
+    }
+    // No room beside a crowded target: it waits for its turn. One that never gives up on its prey or its area waits too.
+    if (this.anchor || this.attitude.order === "stick" || this.#crowded(goal)) {
+      this.log.push({ name: `Waits: no room next to ${goal.name}` });
+      return { ok: true };
+    }
+    return { ok: false, reason: `there is no way to ${goal.name}` };
+  }
+
+  /** Others already stand around this target, and this creature is as close as it gets. */
+  #crowded(target) {
+    return this.td.parent.tokens.some(t => t !== this.td && t !== target && t.object && t.actor && !t.hidden
+      && (t.level ?? null) === (target.level ?? null) && gapBetween(t, target) <= canvas.grid.distance + EPS);
+  }
+
+  /** Its action goes on a Dash only when walking is not enough to get back. */
+  async goBack(text) {
+    const { anchor } = this;
+    this.log.push({ name: text });
+    const map = this.map(), there = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) && this.#home(map, anchor, n) });
+    if (there && map.costOf(there) > this.budget + EPS) this.dashed = true;
+    await this.runTowards(null, { entry: anchor, home: true });
     const halt = await this.#gate();
     return halt ? { ok: false, reason: halt } : { ok: true };
   }
 
-  async runTowards(goal) {
-    const map = this.map(), entry = map.entry(goal), budget = this.budget, step = canvas.grid.distance;
-    const beside = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) && map.distance(n, entry) <= step + EPS });
+  /**
+   * As far as the movement goes towards a target, or towards any other place.
+   * @param {object} [options]
+   * @param {object} [options.entry]   the place, when there is no target
+   * @param {boolean} [options.home]   on its way back to its anchor: the leash doesn't hold it
+   */
+  async runTowards(goal, { entry: place = null, home = false } = {}) {
+    const map = this.map(), entry = place ?? map.entry(goal), budget = this.budget;
+    const reached = n => (home ? this.#home(map, place, n) : map.distance(n, entry) <= canvas.grid.distance + EPS);
+    const inside = nodes => (home ? nodes : this.#leashed(map, nodes));
+    const beside = map.expand(Infinity, { maxNodes: 3000, until: n => map.canStop(n) && reached(n) });
     let node;
-    if (beside) node = map.pathTo(beside).filter(n => map.costOf(n) <= budget + EPS && map.canStop(n)).at(-1);
+    if (beside) node = inside(map.pathTo(beside).filter(n => map.costOf(n) <= budget + EPS && map.canStop(n))).at(-1);
     else {
       // Without a way, get as close as walls allow.
       const here = map.distance(map.start, entry);
-      node = map.reachable(budget).filter(n => map.distance(n, entry) < here - EPS)
+      node = inside(map.reachable(budget)).filter(n => map.distance(n, entry) < here - EPS)
         .reduce((a, b) => (!a || map.distance(b, entry) < map.distance(a, entry) - EPS ? b : a), null);
     }
     return node ? this.walk(map, node) : false;

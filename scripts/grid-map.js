@@ -35,11 +35,11 @@ const TERRAIN = new Set(["dnd5e.difficultTerrain", "modifyMovementCost"]);
 /*  Geometry                                    */
 /* -------------------------------------------- */
 
-const sizeOf = td => ({ w: Math.max(1, Math.ceil(td.width - EPS)), h: Math.max(1, Math.ceil(td.height - EPS)) });
+export const sizeOf = td => ({ w: Math.max(1, Math.ceil(td.width - EPS)), h: Math.max(1, Math.ceil(td.height - EPS)) });
 
-/** The cell of a token's saved position (not the animated one). */
-export function cellOf(td) {
-  const g = canvas.grid.size, s = td._source, { w, h } = sizeOf(td);
+/** The cell of a token's saved position (not the animated one), or of another position it had. */
+export function cellOf(td, s = td._source) {
+  const g = canvas.grid.size, { w, h } = sizeOf(td);
   const x = s.x + ((td.width - w) * g) / 2, y = s.y + ((td.height - h) * g) / 2;
   const o = canvas.grid.getOffset({ x: x + g / 2, y: y + g / 2 });
   return { i: o.i, j: o.j };
@@ -275,6 +275,11 @@ export class GridMap {
   /** Distance from the creature standing on this cell to a target. */
   distance(cell, e) {
     return boxDistance(cell, this.size, e.cell, e.size, heightGap(this.elevation, this.size, e.token._source.elevation, e.size));
+  }
+
+  /** Distance between two entries (see `entry`), wherever the creature is. */
+  between(a, b) {
+    return boxDistance(a.cell, a.size, b.cell, b.size, heightGap(a.token._source.elevation, a.size, b.token._source.elevation, b.size));
   }
 
   /** No wall between the creature on this cell and the target. Midi's range check uses movement walls, centre to centre. */

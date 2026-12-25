@@ -23,16 +23,32 @@ While it plays, **Take over** stops it at once. Change its target on the card, o
 If no strategy reaches anybody, it uses another attack of the sheet that does, or Dashes.
 
 ## Attitudes
-| Attitude | Goes for |
+| Attitude | What it does |
 |---|---|
-| Simple | The nearest enemy it can reach |
+| Simple | Attacks the nearest enemy it can reach |
 | Focused | The first name on the token's target list it can reach, then anybody else |
 | Hunter | Only the first name on the list, and finishes it when it falls |
-| Opportunist | The enemy with the fewest hit points it can reach; never provokes opportunity attacks |
+| Executioner | Follows the list and finishes whoever falls |
+| Opportunist | The enemy with the fewest hit points; never provokes opportunity attacks |
+| Skirmisher | Like Opportunist, and steps back after attacking |
 | Coward | The nearest; at half its HP or less it Disengages and runs away |
 | Vengeful | Whoever hit it last |
+| Survivor | Whoever hit it last; runs away at half its HP or less |
+| Bodyguard | Stays within 10 ft of an ally and attacks whoever is next to it |
+| Mage hunter | Whoever is concentrating, then whoever cast a spell last |
+| Pack hunter | An enemy that already has one of its allies beside it |
+| Bully | An enemy that is prone, grappled, restrained or worse |
+| Tank buster | The enemy with the highest AC |
+| Berserker | Follows the list; at half its HP or less, attacks whoever is nearest, friend or foe |
+| Sentry | Only fights within 30 ft of its post, then goes back to it |
+| Territorial | Chases up to 60 ft from its post, then gives up and goes back |
+| Zombie | The first enemy it meets, and no other until that one falls |
+| Random | A different enemy every round, at random |
 
-The robot button on the token HUD gives one or more tokens an attitude and a target list of their own.
+Every number can be changed in the library, and the same options make new attitudes. The post is where the creature stood
+when the combat began. A Bodyguard protects the nearest ally unless you choose one on its token.
+
+The robot button on the token HUD gives one or more tokens an attitude, a target list and an ally to protect.
 
 ## Library
 **Autopilot library**, in the Actors tab:

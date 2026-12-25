@@ -1,7 +1,7 @@
 // NPC Autopilot — settings and hooks. Only the active GM ever sees or runs anything.
 
 import { AutopilotConfig } from "./config-app.js";
-import { MODULE_ID, attacksOf, blockedReason, getConfig, getTargeting, markAttacker, saveConfig, targetsFor } from "./data.js";
+import { MODULE_ID, attacksOf, blockedReason, getConfig, getTargeting, markAttacker, postOf, setPost, saveConfig, targetsFor } from "./data.js";
 import { TurnRun } from "./engine.js";
 import { GridMap, isRiskyRegion } from "./grid-map.js";
 import * as library from "./library.js";
@@ -16,6 +16,7 @@ Hooks.once("init", () => {
     refresh();
   });
   CONFIG.queries[`${MODULE_ID}.hit`] = recordHit;
+  CONFIG.queries[`${MODULE_ID}.cast`] = recordCast;
   game.settings.registerMenu(MODULE_ID, "library", {
     name: "Library", label: "Presets and attitudes", icon: "fa-solid fa-book",
     hint: "Turns you can give to many creatures at once, and how they choose who to attack. Export them to use in another world.",
@@ -102,12 +103,39 @@ Hooks.on("midi-qol.RollComplete", workflow => {
   game.users.activeGM?.query(`${MODULE_ID}.hit`, data).catch(() => {});
 });
 
+/** Some creature in this combat goes after spellcasters. */
+function recordCast({ sceneId, casterId }) {
+  const { combat } = game;
+  if (!game.user.isActiveGM || !combat?.started || !game.scenes.get(sceneId)?.tokens.has(casterId)) return;
+  const wanted = combat.combatants.some(c => c.token && c.actor && !blockedReason(c.actor) && library.attitudeFor(c.token).order === "caster");
+  if (wanted && combat.getFlag(MODULE_ID, "caster") !== casterId) combat.setFlag(MODULE_ID, "caster", casterId);
+}
+
+Hooks.on("dnd5e.postUseActivity", activity => {
+  if (activity.item?.type !== "spell" || !game.combat?.started) return;
+  const { actor } = activity, token = actor?.token ?? actor?.getActiveTokens(false, true)[0];
+  if (!token) return;
+  const data = { sceneId: token.parent.id, casterId: token.id };
+  if (game.user.isActiveGM) return recordCast(data);
+  game.users.activeGM?.query(`${MODULE_ID}.cast`, data).catch(() => {});
+});
+
+/** Creatures that keep a post remember where they stood. */
+function markPost(combatant) {
+  const td = combatant.token;
+  if (!td?.actor || blockedReason(td.actor) || library.attitudeFor(td).anchor !== "post" || postOf(td)) return;
+  return setPost(combatant);
+}
+
+Hooks.on("combatStart", combat => { if (game.user.isActiveGM) for (const c of combat.combatants) markPost(c); });
+
 function offer(combat) {
   if (!game.user.isActiveGM) return;
   const combatant = combat?.started ? combat.combatant : null;
   const actor = combatant?.actor;
   const config = actor && !blockedReason(actor) ? getConfig(actor) : null;
   if (!config?.enabled || config.never || combatant.token?.parent !== canvas.scene) return TurnCard.shut();
+  markPost(combatant);
   return TurnCard.open(combatant);
 }
 

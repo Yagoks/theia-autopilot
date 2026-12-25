@@ -95,11 +95,14 @@ function isFound(td, target) {
 
 export const markFound = (td, target) => combatantOf(td)?.setFlag(MODULE_ID, "found", { [target.id]: game.combat.round + 1 });
 
-/** On the other side, on the same floor and not hidden by the GM. `downed` also accepts a character at 0 HP. */
-export function isEnemy(td, target, { downed = false } = {}) {
+/**
+ * On the other side, on the same floor and not hidden by the GM.
+ * @param {{downed?: boolean, anyone?: boolean}} options   downed: a character at 0 HP too; anyone: allies and neutrals too
+ */
+export function isEnemy(td, target, { downed = false, anyone = false } = {}) {
   if (!target?.actor || !target.object || target === td || target.hidden) return false;
   if (hp(target.actor) <= 0 && !(downed && target.actor.type === "character" && !target.actor.statuses.has("dead"))) return false;
-  return td.disposition * target.disposition === -1 && (td.level ?? null) === (target.level ?? null);
+  return (anyone || td.disposition * target.disposition === -1) && (td.level ?? null) === (target.level ?? null);
 }
 
 export function isValidTarget(td, target, options) {
@@ -126,8 +129,8 @@ const isSummon = actor => !!actor.getFlag("dnd5e", "summon");
  * Enemies in the combat, best first: real enemies before summons, then nearest, then lowest AC.
  * @param {(target: TokenDocument) => number} [walk]  walking cost to a target; without it, "nearest" is a straight line
  */
-export function targetsFor(td, walk = null) {
-  return enemiesInCombat(td).filter(t => isValidTarget(td, t))
+export function targetsFor(td, walk = null, options = {}) {
+  return enemiesInCombat(td, options).filter(t => isValidTarget(td, t, options))
     .map(t => ({
       token: t,
       distance: globalThis.MidiQOL.getDistance(td.object, t.object, { wallsBlock: false, includeCover: false }),
@@ -173,6 +176,33 @@ export const canReact = enemy => !isIncapacitated(enemy) && !globalThis.MidiQOL.
 /** Remembers who last hit a creature, for attitudes that strike back. */
 export const markAttacker = (td, attacker) => combatantOf(td)?.setFlag(MODULE_ID, "attacker", attacker.id);
 export const lastAttacker = td => td.parent.tokens.get(combatantOf(td)?.getFlag(MODULE_ID, "attacker") ?? "") ?? null;
+
+/* -------------------------------------------- */
+/*  What a fight leaves behind                  */
+/* -------------------------------------------- */
+
+/** The target a creature that never changes its mind is after. */
+export const preyOf = td => td.parent.tokens.get(combatantOf(td)?.getFlag(MODULE_ID, "prey") ?? "") ?? null;
+export const setPrey = (td, prey) => combatantOf(td)?.setFlag(MODULE_ID, "prey", prey.id);
+
+/** Where the creature stood when the combat began. */
+export const postOf = td => combatantOf(td)?.getFlag(MODULE_ID, "post") ?? null;
+export const setPost = combatant => {
+  const { x, y, elevation } = combatant.token._source;
+  return combatant.setFlag(MODULE_ID, "post", { x, y, elevation });
+};
+
+export const lastCaster = () => game.combat?.getFlag(MODULE_ID, "caster") ?? null;
+
+/** Allies in the combat that are still standing. */
+export function alliesOf(td) {
+  const inCombat = new Set(game.combat?.combatants.map(c => c.tokenId));
+  return td.parent.tokens.filter(t => t !== td && inCombat.has(t.id) && t.actor && t.object && !t.hidden && t.disposition === td.disposition
+    && (t.level ?? null) === (td.level ?? null) && hp(t.actor) > 0);
+}
+
+/** Straight distance between two tokens, as Midi measures it. */
+export const gapBetween = (a, b) => globalThis.MidiQOL.getDistance(a.object, b.object, { wallsBlock: false, includeCover: false });
 
 /** Why the creature can't play by itself right now, or null. */
 export function cannotAct(td) {

@@ -2,7 +2,7 @@
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig } from "./data.js";
 import {
-  EXAMPLES, ORDERS, RETREAT_AT, ROLES, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
+  ANCHORS, EXAMPLES, ORDERS, RETREAT_AT, ROLES, applyPreset, applySuggestion, attitudeHint, attitudes, clashes, deletePreset, describeRoles, exportLibrary, importLibrary,
   parseLibrary, presetOf, presets, resetAttitude, rolesIn, saveAttitude, savePreset, stepLabel, suggest, suggestRoles, usersOf
 } from "./library.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
@@ -179,7 +179,7 @@ export class AttitudeEditor extends Base {
   constructor(id = null) {
     super({ window: { title: id ? "Attitude" : "New attitude" } });
     this.attitude = id ?? foundry.utils.randomID();
-    this.data = id ? attitudes()[id] : { name: "", order: "nearest", finish: false, avoid: false, retreat: 0 };
+    this.data = id ? attitudes()[id] : { name: "", order: "nearest", leash: 30 };
   }
 
   static DEFAULT_OPTIONS = {
@@ -191,20 +191,28 @@ export class AttitudeEditor extends Base {
       async save() {
         const get = n => this.element.querySelector(`[name=${n}]`);
         await saveAttitude(this.attitude, { name: get("name").value.trim() || "Unnamed", order: get("order").value, finish: get("finish").checked,
-          avoid: get("avoid").checked, retreat: Number(get("retreat").value) });
+          avoid: get("avoid").checked, stepBack: get("stepBack").checked, watch: get("watch").checked, anchor: get("anchor").value,
+          leash: Number(get("leash").value), retreat: Number(get("retreat").value), rage: Number(get("rage").value) });
         this.close();
       }
     }
   };
 
   html() {
-    const { name, order, finish, avoid, retreat } = this.data;
+    const { name, order, finish, avoid, stepBack, retreat, rage, anchor, leash, watch } = this.data;
     return `<label class="row">Name <input type="text" name="name" value="${esc(name)}"></label>
       <label class="row">Attacks <select name="order">${Object.entries(ORDERS).map(([k, label]) => `<option value="${k}" ${k === order ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row"><input type="checkbox" name="finish" ${finish ? "checked" : ""}> Also attacks listed characters at 0 HP</label>
       <label class="row"><input type="checkbox" name="avoid" ${avoid ? "checked" : ""}> Never provokes opportunity attacks</label>
+      <label class="row"><input type="checkbox" name="stepBack" ${stepBack ? "checked" : ""}> Steps back after attacking</label>
+      <h4>Where it stays</h4>
+      <label class="row">Area <select name="anchor">${Object.entries(ANCHORS).map(([k, label]) => `<option value="${k}" ${k === (anchor ?? "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label class="row">Up to <input type="number" name="leash" value="${leash}" min="0" step="5"> ft from it</label>
+      <label class="row"><input type="checkbox" name="watch" ${watch ? "checked" : ""}> Ignores enemies outside that area</label>
+      <h4>When it is hurt</h4>
+      <label class="row">Attacks whoever is nearest, friend or foe, at <input type="number" name="rage" value="${rage || ""}" min="0" max="99" step="1" placeholder="never"> % of its HP or less</label>
       <label class="row">Disengages and runs away at <input type="number" name="retreat" value="${retreat || ""}" min="0" max="99" step="1" placeholder="never"> % of its HP or less</label>
-      <p class="note">Leave it empty to fight to the end. The Coward that comes with the module uses ${RETREAT_AT}%.</p>
+      <p class="note">Leave a percentage empty and it never happens. The Coward that comes with the module uses ${RETREAT_AT}%.</p>
       <footer><button type="button" data-action="save"><i class="fa-solid fa-floppy-disk"></i> Save</button></footer>`;
   }
 }

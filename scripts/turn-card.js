@@ -11,6 +11,8 @@ const isAuto = combatant => !!combatant.getFlag(MODULE_ID, "auto");
 
 export class TurnCard extends foundry.applications.api.ApplicationV2 {
   static current = null;
+  /** Grows with every turn change, so a card that took long to open knows it is late. */
+  static #turn = 0;
 
   static DEFAULT_OPTIONS = {
     id: "theia-autopilot-turn",
@@ -44,15 +46,18 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
   }
 
   static async open(combatant) {
-    await this.shut();
+    const closing = this.shut(), turn = this.#turn;
+    await closing;
+    if (turn !== this.#turn) return null;
     const card = this.current = new this(combatant);
     await card.render({ force: true });
-    if (card.countdown !== null) card.#startCountdown();
+    if (card.countdown !== null && this.current === card) card.#startCountdown();
     return card;
   }
 
   /** The turn changed or the combat ended: stop whatever is running. */
   static async shut() {
+    this.#turn++;
     const card = this.current;
     this.current = null;
     card?.run?.cancel();
@@ -115,8 +120,8 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
     const problem = cannotAct(this.td);
     let plan = null, targets = [];
     if (!problem) {
-      targets = targetsFor(this.td);
       const run = new TurnRun(this.td);
+      targets = targetsFor(this.td, null, run.scope);
       if (this.picked) run.picked = this.td.parent.tokens.get(this.targetId) ?? null;
       plan = run.decide();
       if (!this.picked) this.targetId = plan.target?.id ?? targets[0]?.token.id ?? null;
@@ -149,7 +154,7 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
   /** The GM chose a target, on the card or by targeting a token on the map. */
   pick(id) {
     const token = this.td.parent.tokens.get(id);
-    if (this.run || !token || !isEnemy(this.td, token, { downed: true })) return;
+    if (this.run || !token || !isEnemy(this.td, token, { downed: true, anyone: true })) return;
     this.targetId = id;
     this.picked = true;
     if (this.rendered) this.render();
