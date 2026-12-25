@@ -195,6 +195,10 @@ export const lastAttacker = td => td.parent.tokens.get(combatantOf(td)?.getFlag(
 export const helpGiven = (td, key) => combatantOf(td)?.getFlag(MODULE_ID, "given")?.[key] ?? [];
 export const noteHelp = (td, key, ids) => combatantOf(td)?.setFlag(MODULE_ID, "given", { [key]: [...new Set([...helpGiven(td, key), ...ids])] });
 
+/** The round in which it last spent its action on Control, for the attitudes that alternate. */
+export const controlledAt = td => combatantOf(td)?.getFlag(MODULE_ID, "controlled") ?? null;
+export const noteControl = td => combatantOf(td)?.setFlag(MODULE_ID, "controlled", combatantOf(td).combat.round);
+
 /** The target a creature that never changes its mind is after. */
 export const preyOf = td => td.parent.tokens.get(combatantOf(td)?.getFlag(MODULE_ID, "prey") ?? "") ?? null;
 export const setPrey = (td, prey) => combatantOf(td)?.setFlag(MODULE_ID, "prey", prey.id);

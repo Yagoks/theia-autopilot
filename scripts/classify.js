@@ -11,6 +11,9 @@ const HELPFUL = new Set(["invisible", "ethereal", "flying", "hovering", "dodging
 /** Useful, but not in the middle of a fight. */
 const PEACEFUL = /\b(detect|identify|comprehend|speak with|animal messenger|disguise|mending|tongues|locate|scrying|dispel|restoration|raise dead|revivify|resurrection|teleport|darkvision|water (breathing|walk)|nondetection|magic aura|pass without trace|telepathic bond|sequester|thaumaturgy|druidcraft|prestidigitation|wish|berries|alter self|demiplane|seeming|modify memory|zone of truth|enthrall|shape-?shift|escape|regurgitate|vanish|cunning action|misty step)\b/i;
 
+/** Whole names, because "light" alone would also match a Light Crossbow. */
+const IDLE = /^(light|daylight|dancing lights|torch|calm emotions)$/i;
+
 const NUMBERS = /(\.ac\.|\.ac$|bonuses?\.|bonus$|\.movement|abilities\.|\.save|\.attack|\.rolls?\.|initiative|\.dc\b)/i;
 
 /** Good (+) or bad (−) for whoever carries this change; 0 when it can't be told. */
@@ -48,9 +51,15 @@ function effectSign(effect) {
   return sign;
 }
 
+const wordsOf = item => (item?.system?.description?.value ?? "")
+  .replace(/<[^>]+>|@\w+\[[^\]]*\]|&(?:amp;)?Reference\[(?:\w+=)?([^\]\s=]+)[^\]]*\]/g, " $1 ").replace(/\s+/g, " ").toLowerCase();
+
+/** "One creature grappled by the chuul": useless on anybody else. */
+export const needsGrappled = item => /\b(creature|target)s? (that is |it has )?grappled (by|creature)?/.test(wordsOf(item));
+
 /** Last resort: the words of the description. */
 function textSign(item) {
-  const text = (item?.system?.description?.value ?? "").replace(/<[^>]+>|@\w+\[[^\]]*\]|&(amp;)?Reference\[([^\]\s=]+)[^\]]*\]/g, " $2 ").toLowerCase();
+  const text = wordsOf(item);
   const count = words => (text.match(words) ?? []).length;
   const bad = count(/\b(has|have|with) disadvantage|can['’]t (take|cast|move|speak|regain|make)|speed is (halved|reduced|0)|\b(silenc|deafen|blind|restrain|frighten|charm|stun|paraly[sz]|incapacitat|poisoned|prone|banish|difficult terrain|subtracts?)\w*/g);
   const good = count(/\b(has|have|gains?) advantage|bonus to (its|their|your|the) ?(target['’]s )?(ac|attack|saving|speed)|temporary hit points|\bresistance to|regains?\b|allies|willing creature|friendly/g);
@@ -60,6 +69,16 @@ function textSign(item) {
 /** The effects an activity gives. One linked from elsewhere may only be known by name. */
 export const effectsOf = activity => (activity.effects ?? [])
   .map(e => (e.uuid ? fromUuidSync(e.uuid, { strict: false }) : activity.item?.effects?.get(e._id))).filter(Boolean);
+
+/** What comes after something else: the poison of a bite that hit, the damage of a spell when the turn ends. */
+function isFollowUp(activity) {
+  const { type, item } = activity;
+  if (type === "attack") return false;
+  if (!["action", "bonus"].includes(activity.activation?.type)) return true;
+  const others = [...(item?.system.activities ?? [])].filter(a => a !== activity && a.id !== activity.id);
+  if (type === "damage") return others.some(a => ["attack", "save"].includes(a.type));
+  return type === "save" && others.some(a => a.type === "attack");
+}
 
 const seen = new WeakMap();
 
@@ -75,7 +94,8 @@ export function classify(activity) {
 
 function read(activity) {
   const { item, type } = activity;
-  if (PEACEFUL.test(item?.name ?? "")) return null;
+  if (PEACEFUL.test(item?.name ?? "") || IDLE.test(item?.name ?? "")) return null;
+  if (isFollowUp(activity)) return null;
   // A smite and the like: only after something else happened.
   if (activity.activation?.type === "bonus" && activity.activation.condition) return null;
   if (type === "heal") return "utility";
@@ -87,14 +107,13 @@ function read(activity) {
 
   const affects = activity.target?.affects?.type, area = activity.target?.template?.type;
   // Nothing happens but a message in the chat.
-  if (type !== "save" && !effects.length && !area && !affects) return null;
+  if (type !== "save" && !effects.length && !area) return null;
   if (type === "save") return "control";
   const sign = effects.reduce((sum, e) => sum + effectSign(e), 0);
   if (sign) return sign < 0 ? "control" : "utility";
   if (affects === "enemy") return "control";
   if (["ally", "self", "willing"].includes(affects) && effects.length) return "utility";
   if (activity.range?.units === "self" && !area && effects.length) return "utility";
-  if (!effects.length && !area) return null;
   const words = textSign(item);
   if (words) return words < 0 ? "control" : "utility";
   // An effect that nobody resists is something the target wants.

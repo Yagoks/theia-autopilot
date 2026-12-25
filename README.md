@@ -37,6 +37,9 @@ is for, or **Not used**. Your choice goes with the item wherever it is copied; *
 - **Any attack**, in a strategy, picks the strongest Attack action that can be used at that moment.
 - **Special attack** picks only among those that run out or have no attack roll: breaths, spells with slots, homebrew saves.
 - Control and Utility are used by creatures whose attitude says so, like Controller, Healer and Support.
+- **Suggest** also picks the attitude of a creature that is still Simple: Versatile when it has Control and attacks, Controller when
+  it has only Control, Healer when it only heals others. Creatures with nothing but attacks stay Simple.
+- What comes after something else (the poison of a bite, the damage at the end of a turn) has no tag.
 - Uses, recharges, spell slots and concentration are respected.
 - Areas are placed on the map by themselves where they catch the most enemies, and never on an ally.
 
@@ -65,6 +68,7 @@ is for, or **Not used**. Your choice goes with the item wherever it is copied; *
 | Healer | Heals allies at half HP or less with its healing actions, attacks from afar and keeps its distance |
 | Support | Uses its other Utility actions on allies who lack them, then heals or attacks |
 | Controller | Uses its Control actions on enemies who don't have them yet, then attacks |
+| Versatile | Alternates: Control one round, attacks the next. Heals allies at half HP or less first |
 
 Every number can be changed in the library, and the same options make new attitudes. The post is where the creature stood
 when the combat began. A Bodyguard protects the nearest ally unless you choose one on its token.

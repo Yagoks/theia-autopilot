@@ -1,7 +1,7 @@
 // NPC Autopilot — the window on the creature's sheet: on/off, attitude, and a preset or strategies of its own.
 
 import { attackLabel, attacksOf, baseActor, blockedReason, findAttack, getConfig, multiattackOf, saveConfig } from "./data.js";
-import { ANY, ROLES, SPECIAL, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestRoles, toPreset } from "./library.js";
+import { ANY, ROLES, SPECIAL, attitudeHint, attitudeOf, attitudes, linkRoles, presetOf, presets, rolesIn, savePreset, stepLabel, suggest, suggestAttitude, suggestRoles, toPreset } from "./library.js";
 import { TAGS, actionsOf, isFree } from "./actions.js";
 import { TagEditor } from "./tag-editor.js";
 import { bindStrategies, newStrategy, strategiesHTML } from "./strategy-editor.js";
@@ -29,7 +29,10 @@ export class AutopilotConfig extends foundry.applications.api.ApplicationV2 {
       async suggest() {
         const { strategies, read, notes } = await suggest(this.actor);
         this.config.strategies = strategies;
-        this.notes = [read ? "Read from the Multiattack: check it before saving." : "One attack per turn: there is no Multiattack it could read.",
+        const attitude = this.config.attitude === "simple" ? suggestAttitude(this.actor) : "simple";
+        if (attitude !== "simple") this.config.attitude = attitude;
+        this.notes = [...(attitude !== "simple" ? [`Attitude ${attitudeOf(attitude).name}, because of its Control or healing.`] : []),
+          read ? "Read from the Multiattack: check it before saving." : "One attack per turn: there is no Multiattack it could read.",
           ...notes.map(n => `Left out: "${n}"`)];
         this.render();
       },

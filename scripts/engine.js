@@ -3,9 +3,10 @@
 import {
   aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isFree, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
 } from "./actions.js";
+import { needsGrappled } from "./classify.js";
 import {
-  MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage, helpGiven,
-  freeLine, isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, noteHelp, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
+  MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, controlledAt, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage, helpGiven,
+  freeLine, isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, noteControl, noteHelp, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
 } from "./data.js";
 import { GridMap, cellOf, sizeOf } from "./grid-map.js";
 import { attitudeFor, strategiesOf } from "./library.js";
@@ -517,6 +518,11 @@ export class TurnRun {
     const help = this.nextHelp();
     if (!help) return this.#fight();
     if (help.cost === "action") return { steps: [], note: null, kind: "help", help, text: help.text };
+    // What comes after a bonus action may be another one of these.
+    this.used[help.cost] = true;
+    const next = this.nextHelp();
+    this.used[help.cost] = false;
+    if (next) return { steps: [], note: null, kind: "help", help, text: `${help.text}; then ${next.text.replace(/^Moves/, "moves")}` };
     const fight = this.#fight(), able = !["none", "hold"].includes(fight.kind);
     return { ...fight, kind: able ? fight.kind : "help", help, text: able ? `${help.text}; then ${fight.text[0].toLowerCase()}${fight.text.slice(1)}` : help.text };
   }
@@ -1021,10 +1027,16 @@ export class TurnRun {
       const found = way === "heal" ? this.#heal(ready("utility").filter(heals), maps)
         : !foes.length ? null
           : way === "buff" ? this.#support(ready("utility").filter(a => !heals(a)), foes, maps)
-            : this.#support(ready("control"), foes, maps);
+            : this.#support(ready("control").filter(a => costOf(a) !== "action" || !this.#attacksNow()), foes, maps);
       if (found) return found;
     }
     return null;
+  }
+
+  /** An attitude that alternates attacks in the round after spending its action on Control, if it reaches anybody. */
+  #attacksNow() {
+    if (!this.attitude.alternate || controlledAt(this.td) !== game.combat?.round - 1) return false;
+    return ["strategy", "other"].includes(this.#fight().kind);
   }
 
   static #share(t) {
@@ -1050,7 +1062,8 @@ export class TurnRun {
     for (const action of actions) {
       const who = whoFor(action), known = marksOf(action).length > 0, given = known ? [] : helpGiven(this.td, keyOf(action));
       const pool = who === "self" ? [this.td] : who === "enemies" ? foes : friendsOf(this.td);
-      const lacking = pool.filter(t => !given.includes(t.id) && !alreadyHas(action, t));
+      const held = who === "enemies" && needsGrappled(innerOf(action.activity).item);
+      const lacking = pool.filter(t => (!held || t.actor.statuses.has("grappled")) && !given.includes(t.id) && !alreadyHas(action, t));
       const help = lacking.length ? this.#offerTo(action, lacking, maps) : null;
       if (help) return help;
     }
@@ -1110,6 +1123,7 @@ export class TurnRun {
       await this.settle(Date.now() - started);
       const healed = targets.reduce((sum, t, n) => sum + Math.max(0, (t.actor.system.attributes.hp?.value ?? 0) - before[n]), 0);
       this.log.push({ name, target: targets.map(t => (t === this.td ? "itself" : t.name)).join(", "), result: healed ? `healed ${healed}` : workflow.saves && whoFor(action) === "enemies" ? `${workflow.failedSaves?.size ?? 0} of ${targets.length} failed the save` : "used" });
+      if (action.tag === "control" && costOf(action) === "action") await noteControl(this.td);
       if (!marksOf(action).length && innerOf(action.activity).type !== "heal") await noteHelp(this.td, keyOf(action), targets.map(t => t.id));
     }
     return { given, halt: null };

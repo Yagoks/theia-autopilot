@@ -191,7 +191,7 @@ export class AttitudeEditor extends Base {
       async save() {
         const get = n => this.element.querySelector(`[name=${n}]`);
         await saveAttitude(this.attitude, { name: get("name").value.trim() || "Unnamed", order: get("order").value, finish: get("finish").checked,
-          avoid: get("avoid").checked, stepBack: get("stepBack").checked, watch: get("watch").checked, help: get("help").value, healAt: Number(get("healAt").value), raise: get("raise").checked, anchor: get("anchor").value,
+          avoid: get("avoid").checked, stepBack: get("stepBack").checked, watch: get("watch").checked, help: get("help").value, alternate: get("alternate").checked, healAt: Number(get("healAt").value), raise: get("raise").checked, anchor: get("anchor").value,
           leash: Number(get("leash").value), retreat: Number(get("retreat").value), rage: Number(get("rage").value) });
         this.close();
       }
@@ -199,7 +199,7 @@ export class AttitudeEditor extends Base {
   };
 
   html() {
-    const { name, order, finish, avoid, stepBack, retreat, rage, anchor, leash, watch, help, healAt, raise } = this.data;
+    const { name, order, finish, avoid, stepBack, retreat, rage, anchor, leash, watch, help, healAt, raise, alternate } = this.data;
     return `<label class="row">Name <input type="text" name="name" value="${esc(name)}"></label>
       <label class="row">Attacks <select name="order">${Object.entries(ORDERS).map(([k, label]) => `<option value="${k}" ${k === order ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="row"><input type="checkbox" name="finish" ${finish ? "checked" : ""}> Also attacks listed characters at 0 HP</label>
@@ -207,6 +207,7 @@ export class AttitudeEditor extends Base {
       <label class="row"><input type="checkbox" name="stepBack" ${stepBack ? "checked" : ""}> Steps back after attacking</label>
       <h4>Before attacking</h4>
       <label class="row">Uses <select name="help">${Object.entries(HELPS).map(([k, label]) => `<option value="${k}" ${k === (help ?? "") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label class="row"><input type="checkbox" name="alternate" ${alternate ? "checked" : ""}> Alternates: attacks in the round after using Control</label>
       <label class="row">Heals whoever is at <input type="number" name="healAt" value="${healAt ?? 50}" min="1" max="99" step="1"> % HP or less</label>
       <label class="row"><input type="checkbox" name="raise" ${raise ? "checked" : ""}> Also lifts allies at 0 HP</label>
       <h4>Where it stays</h4>

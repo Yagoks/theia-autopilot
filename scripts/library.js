@@ -1,7 +1,7 @@
 // NPC Autopilot — the world's library: presets made of roles, and attitudes.
 
 import { MODULE_ID, attackLabel, attacksOf, baseActor, findAttack, getConfig, getTargeting, isMelee, isRanged, multiattackOf, saveConfig } from "./data.js";
-import { isFree } from "./actions.js";
+import { actionsOf, innerOf, isFree, whoFor } from "./actions.js";
 import { readMultiattack } from "./multiattack.js";
 
 export const ROLES = {
@@ -46,6 +46,7 @@ export const HELPS = {
   "buff heal": "Other Utility, then heals",
   heal: "Only heals",
   control: "Control",
+  "heal control": "Heals, then Control",
   "control heal buff": "Control, then heals, then other Utility",
   "heal control buff": "Heals, then Control, then other Utility"
 };
@@ -77,9 +78,10 @@ const BUILT_IN = {
   random: { name: "Random", order: "random" },
   healer: { name: "Healer", order: "nearest", help: "heal buff", avoid: true, stepBack: true },
   support: { name: "Support", order: "nearest", help: "buff heal" },
-  controller: { name: "Controller", order: "nearest", help: "control", avoid: true }
+  controller: { name: "Controller", order: "nearest", help: "control", avoid: true },
+  versatile: { name: "Versatile", order: "nearest", help: "heal control", alternate: true }
 };
-const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false };
+const PLAIN = { finish: false, avoid: false, stepBack: false, retreat: 0, rage: 0, anchor: "", leash: DEFAULT_LEASH, watch: false, help: "", healAt: 50, raise: false, alternate: false };
 
 const text = v => (typeof v === "string" ? v.slice(0, 80) : "");
 const clone = foundry.utils.deepClone;
@@ -114,6 +116,7 @@ export const attitudeHint = a => [
   a.finish && "Also attacks listed characters at 0 HP.",
   a.avoid && "Never provokes opportunity attacks.",
   a.help && `Before attacking: ${HELPS[a.help][0].toLowerCase()}${HELPS[a.help].slice(1)}.`,
+  a.help?.includes("control") && a.alternate && "Attacks in the round after spending its action on Control.",
   a.help?.includes("heal") && `Heals at ${a.healAt}% HP or less${a.raise ? ", even at 0" : ""}.`,
   a.stepBack && "Steps back after attacking.",
   a.anchor && `${ANCHORS[a.anchor]}: up to ${a.leash} ft.`,
@@ -128,7 +131,7 @@ const cleanAttitude = a => ({
   name: text(a.name) || "Unnamed", order: a.order, finish: !!a.finish, avoid: !!a.avoid, stepBack: !!a.stepBack,
   retreat: percent(a.retreat), rage: percent(a.rage),
   anchor: Object.hasOwn(ANCHORS, a.anchor ?? "") ? a.anchor ?? "" : "", leash: Math.max(0, Math.floor(Number(a.leash)) || DEFAULT_LEASH), watch: !!a.watch,
-  help: Object.hasOwn(HELPS, a.help ?? "") ? a.help ?? "" : "", healAt: percent(a.healAt) || 50, raise: !!a.raise
+  help: Object.hasOwn(HELPS, a.help ?? "") ? a.help ?? "" : "", healAt: percent(a.healAt) || 50, raise: !!a.raise, alternate: !!a.alternate
 });
 
 export async function saveAttitude(id, attitude) {
@@ -257,8 +260,17 @@ export async function suggest(actor) {
   };
 }
 
+/** The attitude that makes use of what the creature has. Most have only attacks and stay Simple. */
+export function suggestAttitude(actor) {
+  const actions = actionsOf(baseActor(actor)), has = tag => actions.some(a => a.tag === tag);
+  if (has("control")) return has("attack") ? "versatile" : "controller";
+  return actions.some(a => a.tag === "utility" && innerOf(a.activity).type === "heal" && whoFor(a) !== "self") ? "healer" : "simple";
+}
+
 export async function applySuggestion(actor, strategies, { enable = false } = {}) {
   const config = getConfig(actor);
+  // An attitude the GM chose is kept.
+  if (config.attitude === "simple") config.attitude = suggestAttitude(actor);
   Object.assign(config, { strategies, preset: "", roles: {} });
   if (enable && !config.never) config.enabled = true;
   await saveConfig(actor, config);
