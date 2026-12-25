@@ -1,9 +1,10 @@
 // NPC Autopilot — decides and plays one turn. Each step waits for the previous one to be completely over, reactions included.
 
-import {
+import { choosing,
   aim, alreadyHas, areaOf, costOf, damageOf, foesOf, friendsOf, innerOf, isFree, isReady, marksOf, plainRange, taggedAs, usageFor, whoFor, withArea
 } from "./actions.js";
 import { needsGrappled } from "./classify.js";
+import { confusionOn, isLifted, isSlowed, rollConfusion } from "./conditions.js";
 import {
   MODULE_ID, alliesOf, attackLabel, attacksOf, canReact, cannotAct, controlledAt, enemiesInCombat, findAttack, gapBetween, getTargeting, hasBonusDisengage, helpGiven,
   freeLine, isConcealed, isEnemy, isIncapacitated, isRanged, isValidTarget, lastAttacker, lastCaster, markFound, noteControl, noteHelp, postOf, preyOf, setPrey, meleeAttacksOf, rangeOf, rangesOf, reachOf, targetUuid, targetsFor
@@ -67,6 +68,13 @@ export class TurnRun {
     this.attitude = attitudeFor(td);
     if (this.attitude.stepBack) {
       this.strategies = this.strategies.map(s => (s.steps.some(x => x.type === "retreat") ? s : { ...s, steps: [...s.steps, { type: "retreat" }] }));
+    }
+    // Slow leaves a single attack.
+    if (isSlowed(td.actor)) {
+      this.strategies = this.strategies.map(s => {
+        const first = s.steps.findIndex(x => x.type === "attack");
+        return { ...s, steps: s.steps.filter((x, i) => x.type !== "attack" || i === first) };
+      });
     }
     this.targeting = getTargeting(td);
     this.list = this.targeting.list;
@@ -215,8 +223,17 @@ export class TurnRun {
   }
 
   get speed() {
-    if (["grappled", "restrained"].some(s => this.td.actor.statuses.has(s))) return 0;
+    if (["grappled", "restrained"].some(s => this.td.actor.statuses.has(s)) || isLifted(this.td.actor)) return 0;
     return Number(this.td.actor.system.attributes.movement?.[this.action]) || 0;
+  }
+
+  /** Slow and Confusion take it away. */
+  get bonusDisengage() { return !this.used.bonus && !isSlowed(this.td.actor) && hasBonusDisengage(this.td.actor); }
+
+  /** Under Slow, an action or a bonus action. */
+  #spend(cost) {
+    this.used[cost] = true;
+    if (isSlowed(this.td.actor)) this.used.action = this.used.bonus = true;
   }
 
   /** What the token has moved this turn, by the GM's hand or not. */
@@ -513,11 +530,12 @@ export class TurnRun {
    * @returns {{kind: string, target?: TokenDocument, steps: object[], text: string, note: string|null}}
    */
   decide() {
+    if (!this.confused && confusionOn(this.td.actor)) return { steps: [], note: null, kind: "confused", text: "It is confused: rolls 1d10 for what it does" };
     const flight = this.flight();
     if (flight) return { steps: [], note: null, kind: "flee", flight, target: this.adjacentEnemies()[0] ?? null, text: flight.text };
     const help = this.nextHelp();
     if (!help) return this.#fight();
-    if (help.cost === "action") return { steps: [], note: null, kind: "help", help, text: help.text };
+    if (help.cost === "action" || isSlowed(this.td.actor)) return { steps: [], note: null, kind: "help", help, text: help.text };
     // What comes after a bonus action may be another one of these.
     this.used[help.cost] = true;
     const next = this.nextHelp();
@@ -573,10 +591,10 @@ export class TurnRun {
       if (!near || anchor.kind === "ward") return this.#stay(base);
       return { ...base, kind: "dash", target: near, text: `Nobody in reach: Dash towards ${near.name}` };
     }
-    if (this.attitude.help) {
-      // A healer doesn't run at the enemy: it keeps up with its own side.
-      const friend = alliesOf(this.td).sort((a, b) => gapBetween(this.td, a) - gapBetween(this.td, b))[0];
-      const far = friend && gapBetween(this.td, friend) > FOLLOW;
+    // A healer doesn't run at the enemy: it keeps up with its own side, if it has one.
+    const friend = this.attitude.help && !this.attitude.help.includes("control") ? alliesOf(this.td).sort((a, b) => gapBetween(this.td, a) - gapBetween(this.td, b))[0] : null;
+    if (friend) {
+      const far = gapBetween(this.td, friend) > FOLLOW;
       return { ...base, kind: far ? "follow" : "hold", target: far ? friend : null, text: far ? `Follows ${friend.name}` : "Stays with its side" };
     }
     return { ...base, kind: "dash", target: targets[0], text: `Nobody in reach: Dash towards ${targets[0].name}` };
@@ -597,6 +615,7 @@ export class TurnRun {
   get stopped() {
     if (this.cancelled) return "you took over";
     if (this.overdue) return "somebody is still answering a question";
+    if (this.halted && game.paused) return "the game was paused while it moved";
     if (game.combat?.started && game.combat.combatant?.tokenId !== this.td.id) return "it is not its turn";
     return cannotAct(this.td);
   }
@@ -635,7 +654,63 @@ export class TurnRun {
     return this.stopped;
   }
 
+  /** Confusion decides the turn. @returns {Promise<object|null>} null: it acts as it wants, without a bonus action */
+  async #confusion(effect) {
+    this.onStatus("Confused: waiting for its roll");
+    const result = await rollConfusion(this.td, effect);
+    if (this.stopped) return { ok: false, reason: this.stopped };
+    if (!result) return { ok: false, reason: "it is confused and its roll never came" };
+    const { roll, text = "", moved, stuck } = result;
+    this.confused = true;
+    if (roll >= 9) {
+      this.log.push({ name: `Confused, rolled ${roll}: acts normally` });
+      this.used.bonus = true;
+      return null;
+    }
+    if (roll === 1) {
+      this.log.push({ name: "Confused, rolled 1: walks at random" });
+      if (stuck) return { ok: false, reason: "it is confused and could not be moved: move it by hand" };
+      if (moved) await this.td.object?.movementAnimationPromise;
+      else await this.#wander();
+    } else if (roll <= 6) this.log.push({ name: `Confused, rolled ${roll}: does nothing` });
+    else {
+      this.log.push({ name: `Confused, rolled ${roll}: attacks whoever is in reach` });
+      const attack = meleeAttacksOf(this.td.actor).filter(isFree).find(a => isReady(a));
+      const near = attack ? this.td.parent.tokens.filter(t => t !== this.td && isEnemy(this.td, t, { anyone: true }) && rangeOf(attack.activity, this.td, t) === "normal") : [];
+      // Gambit's has already drawn a name.
+      const drawn = near.filter(t => text.includes(t.actor.name)), pool = drawn.length ? drawn : near;
+      const target = pool[Math.floor(Math.random() * pool.length)];
+      if (!target) this.log.push({ name: "Nobody in reach" });
+      else {
+        const workflow = await this.use(attack, [target]);
+        if (!workflow || workflow.aborted) return { ok: false, reason: `${attackLabel(attack)} did not finish` };
+        this.log.push({ name: attackLabel(attack), target: target.name, result: workflow.hitTargets?.size ? "hit" : "miss" });
+        await this.settle();
+      }
+    }
+    return this.stopped ? { ok: false, reason: this.stopped } : { ok: true };
+  }
+
+  /** All its movement in one of the four directions, or as far as it can go. */
+  async #wander() {
+    if (!this.mobile || this.budget <= 0) return;
+    const map = this.map(), { start } = map;
+    const [i, j] = [[-1, 0], [1, 0], [0, 1], [0, -1]][Math.floor(Math.random() * 4)];
+    let end = null;
+    for (const node of map.reachable(this.budget)) {
+      const steps = i ? (node.i - start.i) * i : (node.j - start.j) * j;
+      if (steps > 0 && (i ? node.j === start.j : node.i === start.i) && (!end || steps > end.steps)
+        && map.pathTo(node).every(c => (i ? c.j === start.j : c.i === start.i))) end = { node, steps };
+    }
+    if (end) await this.walk(map, end.node);
+  }
+
   async #play() {
+    const confusion = confusionOn(this.td.actor);
+    if (confusion) {
+      const over = await this.#confusion(confusion);
+      if (over) return over;
+    }
     if (this.standCost) {
       this.spent += this.standCost;
       await this.td.actor.toggleStatusEffect("prone", { active: false });
@@ -779,7 +854,7 @@ export class TurnRun {
     this.escaped = true;
     const spot = this.escapeSpot(activity, this.#standing());
     if (!spot || spot.map.isStart(spot.node)) return;
-    if (hasBonusDisengage(this.td.actor)) await this.disengage("bonus action");
+    if (this.bonusDisengage) await this.disengage("bonus action");
     this.target = spot.target;
     await this.walk(spot.map, spot.node);
   }
@@ -787,6 +862,7 @@ export class TurnRun {
   async disengage(cost) {
     if (this.disengaged) return;
     this.disengaged = true;
+    this.#spend(cost.startsWith("bonus") ? "bonus" : "action");
     // Gambit's looks for an effect with this name before asking for opportunity attacks.
     await this.td.actor.createEmbeddedDocuments("ActiveEffect", [{
       name: "Disengage", img: "icons/svg/wingfoot.svg", origin: this.td.actor.uuid,
@@ -827,7 +903,7 @@ export class TurnRun {
   async stepBack(steps) {
     if (!this.mobile || this.budget <= 0 || this.stopped) return;
     if (this.#threats().length) {
-      if (!hasBonusDisengage(this.td.actor) || this.escaped) return void this.log.push({ name: "Stays: stepping back would provoke" });
+      if (!this.bonusDisengage || this.escaped) return void this.log.push({ name: "Stays: stepping back would provoke" });
       this.escaped = true;
       await this.disengage("bonus action");
     }
@@ -844,7 +920,7 @@ export class TurnRun {
    */
   flight() {
     if (!(this.attitude.retreat > 0) || this.health > this.attitude.retreat / 100 || !this.mobile || this.picked) return null;
-    const dash = hasBonusDisengage(this.td.actor);
+    const dash = this.bonusDisengage;
     const budget = Math.max(0, this.budget - this.standCost + (dash ? this.speed : 0));
     if (!this.#farthest(budget, true)) return null;
     return { dash, text: `Low on HP: Disengages and ${dash ? "Dashes" : "runs"} away` };
@@ -963,7 +1039,13 @@ export class TurnRun {
     this.moving = true;
     // Resolves only when every opportunity attack on the way has been answered; false when something stopped it.
     // Falling to one of them ends the walk right there.
-    const watch = setInterval(() => { if (this.moving && cannotAct(td)) td.stopMovement(); }, 100);
+    // So does losing speed on the way, once it has walked what it still had.
+    const speed = this.speed;
+    const watch = setInterval(() => {
+      if (!this.moving) return;
+      const now = this.speed;
+      if (cannotAct(td) || (now < speed && this.spent + this.#walkedByHand() - walked >= now * (this.dashed ? 2 : 1))) td.stopMovement();
+    }, 100);
     let arrived = false;
     try {
       arrived = await td.move(waypoints);
@@ -990,7 +1072,7 @@ export class TurnRun {
   /** The options apply to this action only: world settings and the GM's own rolls are untouched. */
   async use(action, targets, shape = null) {
     const { needsSlot, ...usage } = usageFor(action);
-    const workflow = await withArea(shape, () => globalThis.MidiQOL.completeActivityUse(action.activity, {
+    const workflow = await withArea(shape, () => choosing(action.activity, () => globalThis.MidiQOL.completeActivityUse(action.activity, {
       ...usage,
       midiOptions: {
         // With an area on the map, Midi looks for who is inside by itself.
@@ -998,9 +1080,9 @@ export class TurnRun {
         ignoreUserTargets: !shape,
         workflowOptions: { autoRollAttack: true, autoFastAttack: true, autoRollDamage: "onHit", fastForwardDamage: true }
       }
-    }, { configure: false }, {}));
+    }, { configure: false }, {})));
     if (workflow && !workflow.aborted) {
-      this.used[costOf(action)] = true;
+      this.#spend(costOf(action));
       this.slotSpent ||= needsSlot;
     }
     return workflow;

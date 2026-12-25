@@ -22,7 +22,8 @@ export function innerOf(activity) {
   if (activity?.type !== "cast") return activity;
   const spell = activity.cachedSpell;
   const list = [...(spell?.system.activities ?? [])];
-  return list.find(a => TURN_ACTIVATIONS.has(a.activation?.type) && a.activation?.type) ?? list[0] ?? activity;
+  const able = list.filter(a => a.activation?.type && TURN_ACTIVATIONS.has(a.activation.type));
+  return able.find(classify) ?? able[0] ?? list[0] ?? activity;
 }
 
 const isSpell = ({ item, activity }) => item.type === "spell" || activity.type === "cast";
@@ -109,6 +110,8 @@ export function isReady(action, { slotSpent = false } = {}) {
   if (spent(activity.uses)) return false;
   if (targets.some(t => t.type === "itemUses" && !t.target) && spent(item.system.uses)) return false;
   if (activity.type === "cast" && spent(item.system.uses)) return false;
+  const { statuses } = item.actor;
+  if (isSpell(action) && (statuses.has("antimagic") || (statuses.has("silenced") && inner.item?.system.properties?.has("vocal")))) return false;
   const slot = slotFor(action);
   if (slot.needed && (!slot.key || slotSpent)) return false;
   return !(inner.requiresConcentration && item.actor.statuses.has("concentrating"));
@@ -244,6 +247,22 @@ export async function withArea(shape, run) {
   } finally {
     if (own) Object.defineProperty(placement, "place", own);
     else delete placement.place;
+  }
+}
+
+/** A spell with several ways to use it opens a window to choose one: answers with the one the creature means. */
+export async function choosing(activity, run) {
+  const inner = innerOf(activity);
+  if (inner === activity) return run();
+  const hook = Hooks.on("midi-qol.itemUseActivitySelect", ({ activities, item }) => {
+    if (item !== inner.item) return;
+    const mine = activities.find(a => a.id === inner.id);
+    if (mine) activities.splice(0, activities.length, mine);
+  });
+  try {
+    return await run();
+  } finally {
+    Hooks.off("midi-qol.itemUseActivitySelect", hook);
   }
 }
 

@@ -1,7 +1,7 @@
 // NPC Autopilot — reads a Multiattack text and proposes strategies. Pure text work: nothing here touches Foundry.
 
-const WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-const NUMBER = /\b(one|two|three|four|five|six)\b/gi;
+const WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
+const NUMBER = /\b(one|two|three|four|five|six|seven|eight|[1-9](?= [A-Z]))\b/gi;
 
 const simplify = s => s.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim().split(" ").map(w => (w.length > 3 ? w.replace(/s$/, "") : w)).join(" ");
 const baseName = name => name.replace(/\s*\([^)]*\)\s*$/, "");
@@ -43,13 +43,15 @@ function groupsIn(text, weapons) {
   const numbers = [...text.matchAll(NUMBER)], groups = [];
   numbers.forEach((m, i) => {
     const piece = text.slice(m.index + m[0].length, numbers[i + 1]?.index ?? text.length);
-    const n = WORDS[m[1].toLowerCase()];
+    const n = WORDS[m[1].toLowerCase()] ?? Number(m[1]);
     // Only what belongs to an attack: "uses Call to Attack" and the like don't count.
     const clause = piece.split(/\buses?\b/i)[0];
     if (!/\battacks?\b/i.test(clause)) {
       // "three attacks: one with its bite and two with its claws"
       const named = namedIn(clause, weapons);
-      if (/\bwith\b/i.test(clause) && named.length) groups.push({ n, options: named.slice(0, 1) });
+      // … or just "makes three Rend".
+      const bare = named.length && simplify(clause).startsWith(named[0].key);
+      if ((bare || /\bwith\b/i.test(clause)) && named.length) groups.push({ n, options: named.slice(0, 1) });
       return;
     }
     const named = namedIn(clause, weapons);
@@ -65,6 +67,7 @@ function groupsIn(text, weapons) {
 
 /** Turns the groups of one alternative into strategies. */
 function strategiesFrom(groups) {
+  if (!groups.length) return [];
   // A sword before a javelin: for each kind, a weapon that does only that comes first.
   const pick = (g, kind) => {
     const able = g.options.filter(o => o[kind]), usual = able.filter(o => !o.special);
@@ -103,7 +106,7 @@ export function readMultiattack(text, attacks) {
   const weapons = weaponsOf(attacks), notes = [];
   let strategies = [];
   if (text) {
-    const sentences = text.split(/(?<=\.)\s+/);
+    const sentences = text.split(/(?<=\.)(?:\s+|(?=[A-Z]))/);
     const extra = sentences.filter(s => /\breplace\b/i.test(s));
     if (extra.length) notes.push(...extra);
     const main = sentences.filter(s => !extra.includes(s)).join(" ");
@@ -114,6 +117,8 @@ export function readMultiattack(text, attacks) {
     }
   }
   const read = strategies.length > 0;
+  // "As many Bite attacks as it has heads": the GM has to say how many.
+  if (!read && /\b(as many|a number of)\b/i.test(text ?? "")) notes.push(text);
   if (!read) {
     const melee = weapons.find(w => w.melee && !w.special), ranged = weapons.find(w => w.ranged && !w.special);
     if (melee) strategies.push({ name: "Melee", steps: [{ type: "move" }, { type: "attack", key: melee.melee }] });

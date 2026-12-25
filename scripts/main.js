@@ -10,6 +10,7 @@ import { RegionList } from "./region-list.js";
 import { TagEditor, markSheet } from "./tag-editor.js";
 import { TargetList } from "./target-list.js";
 import { TurnCard } from "./turn-card.js";
+import { watchTurns } from "./conditions.js";
 import { watchGambit } from "./waits.js";
 
 Hooks.once("init", () => {
@@ -48,6 +49,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", watchGambit);
+Hooks.once("ready", watchTurns);
 
 Hooks.on("getHeaderControlsActorSheetV2", (app, controls) => {
   if (!game.user.isGM || app.document?.type !== "npc") return;

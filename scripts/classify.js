@@ -9,7 +9,7 @@ const HARMFUL = new Set(["blinded", "charmed", "cursed", "deafened", "exhaustion
 const HELPFUL = new Set(["invisible", "ethereal", "flying", "hovering", "dodging", "hiding", "coverHalf", "coverThreeQuarters", "coverTotal"]);
 
 /** Useful, but not in the middle of a fight. */
-const PEACEFUL = /\b(detect|identify|comprehend|speak with|animal messenger|disguise|mending|tongues|locate|scrying|dispel|restoration|raise dead|revivify|resurrection|teleport|darkvision|water (breathing|walk)|nondetection|magic aura|pass without trace|telepathic bond|sequester|thaumaturgy|druidcraft|prestidigitation|wish|berries|alter self|demiplane|seeming|modify memory|zone of truth|enthrall|shape-?shift|escape|regurgitate|vanish|cunning action|misty step)\b/i;
+const PEACEFUL = /\b(detect|identify|comprehend|speak with|animal messenger|disguise|mending|tongues|locate|scrying|dispel|restoration|raise dead|revivify|resurrection|teleport|dimension door|darkvision|water (breathing|walk)|nondetection|magic aura|pass without trace|telepathic bond|sequester|thaumaturgy|druidcraft|prestidigitation|wish|berries|alter self|demiplane|seeming|modify memory|zone of truth|enthrall|shape-?shift|escape|regurgitate|vanish|cunning action|misty step)\b/i;
 
 /** Whole names, because "light" alone would also match a Light Crossbow. */
 const IDLE = /^(light|daylight|dancing lights|torch|calm emotions)$/i;

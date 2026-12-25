@@ -1,5 +1,6 @@
 // NPC Autopilot — what is stored on the sheet, and who may be automated or attacked.
 
+import { commandOn } from "./conditions.js";
 import { innerOf, plainRange, taggedAs } from "./actions.js";
 
 export const MODULE_ID = "theia-autopilot";
@@ -230,5 +231,7 @@ export function cannotAct(td) {
   if (td.hidden) return "its token is hidden";
   if (globalThis.MidiQOL.checkIncapacitated(td.object)) return "it is incapacitated";
   for (const s of ["frightened", "charmed"]) if (actor.statuses.has(s)) return `it is ${s}`;
+  const order = commandOn(actor);
+  if (order) return `it is under ${order}`;
   return null;
 }

@@ -1,6 +1,7 @@
 // NPC Autopilot — the GM-only card on the creature's turn, and the bar while it plays. It never posts to chat.
 
 import { MODULE_ID, cannotAct, isEnemy, targetsFor } from "./data.js";
+import { turnAge } from "./conditions.js";
 import { TurnRun } from "./engine.js";
 import { TargetList } from "./target-list.js";
 
@@ -213,10 +214,18 @@ export class TurnCard extends foundry.applications.api.ApplicationV2 {
 
   /** Pass the turn, unless somebody already did or the GM stepped in during the last pause. */
   async #endTurn(fell) {
-    await new Promise(r => setTimeout(r, this.run.fast ? 200 : 1000));
+    // A turn passed in its first moments can come back: Foundry is still saving the one before.
+    await new Promise(r => setTimeout(r, Math.max(this.run.fast ? 200 : 1000, 1800 - turnAge())));
     const { combat } = this.combatant;
     if (this.run.cancelled || TurnCard.current !== this || !combat?.started || combat.combatant !== this.combatant) return;
     if (fell) ui.notifications.info(`${this.td.name} fell during its own turn: passed to the next one.`);
+    const first = combat.round === 1 && combat.turn === 0;
     await combat.nextTurn();
+    // The start of the combat can still be on its way to the server, and undo this.
+    for (let i = 0; first && i < 12; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      if (!combat.started || combat.round !== 1) return;
+      if (combat.combatant === this.combatant) return void await combat.nextTurn();
+    }
   }
 }

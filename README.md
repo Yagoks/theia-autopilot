@@ -87,6 +87,12 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 - Opportunity attacks and the other reactions Gambit's Premades asks about hold it until they are answered.
 - A shooter with an enemy next to it switches to melee; without a melee attack it Disengages as a bonus action if it can, or
   walks out and takes the opportunity attack.
+- Its speed as it is at that moment: Slow, Ray of Frost, exhaustion, Haste. Losing speed on the way stops it.
+- **Slow:** a single attack, and an action or a bonus action.
+- **Confusion:** follows the d10 that Gambit's Premades rolls, or rolls its own when the spell has no automation: walks at
+  random, does nothing, attacks whoever is in reach (allies too) or acts normally.
+- **Levitate:** acts from where it is. **Silenced:** no spells with verbal components.
+- Under Command, Compulsion and the like it gives the turn back.
 - It stands up when prone, stays put when grappled, and gives the turn back when frightened, charmed or hidden by the GM.
 - With no enemy in sight it spends its action looking for a hidden one: Perception against Stealth with advantage.
 - It keeps out of teleports, floor changes and regions with a script that only runs on entering. Review them in the
@@ -99,6 +105,7 @@ The robot button on the token HUD gives one or more tokens an attitude, a target
 
 ## Limits
 - It moves on square grids only. On hex and gridless scenes it attacks from where it stands.
+- It walks through harmful ground, like Spike Growth, when that is the cheapest way.
 - One floor at a time: it doesn't change floors or open doors.
 - The automatic tag can miss: spells whose effect is only written in the description may get none. It doesn't summon, teleport, or take legendary and lair actions.
 
